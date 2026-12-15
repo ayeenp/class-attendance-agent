@@ -1,5 +1,9 @@
 # Class Attendance Agent
 
+### About 10¢ of API per class.
+
+A 1.5-hour class costs about 10 cents in model calls. No subscription, no server: your own key, any OpenAI-compatible endpoint.
+
 ![How it works](docs/architecture.gif)
 
 Keeps you present in an online class while you're away. Every ~4 s two cheap models run in parallel: an audio model listens
@@ -13,7 +17,7 @@ the way your classmates do, or notify you. You choose what it may do by itself.
 - **Skyroom built in:** give it the class link; it opens a browser, joins as a guest and waits for the teacher.
 - **Adobe Connect built in** (hosted and university servers): joins as a guest in the browser (HTML client, never the app); chat, attendees, hand, statuses, polls. See [docs/ADOBE_CONNECT.md](docs/ADOBE_CONNECT.md).
   Other platforms: one small adapter your agent writes ([adapters/INTERFACE.md](adapters/INTERFACE.md)).
-- Any OpenAI-compatible endpoint (OpenRouter by default). About 2–10 cents per class hour.
+- **About 10¢ per 1.5-hour class** on any OpenAI-compatible endpoint (OpenRouter by default).
 - Logs of everything, a live timeline page and an end-of-class report. Never touches mic or camera.
 
 ## Quick start
@@ -38,6 +42,9 @@ Or give [SETUP.md](SETUP.md) to your coding agent and ask it to set things up.
 Every class gets a folder in `~/.class-attendance-agent/logs/` (next to your config) with a live event log (`events.jsonl`: what was said, chat, hands and other states, every wake, decision and action, running cost) and, at the end, `report.md`: what was taught, announcements, when you were needed, what the agent did, and the cost. `caa view` serves a timeline of it at http://127.0.0.1:8787 (live while the class runs). The format is in [docs/LOGS.md](docs/LOGS.md), so your own agent can read it too.
 
 ## Models and cost
+About **10¢ per 1.5-hour class**. Most of it is the audio listener, which hears every ~4 s of a class where the teacher
+talks; the room check is about 1¢ a class and each wake (transcript + decider) is a fraction of a cent.
+
 | Step | Default model | When |
 |---|---|---|
 | Listener: does this need the student? (0–1) | MiMo v2.6 Flash, audio | every ~4 s, skipped when silent |
