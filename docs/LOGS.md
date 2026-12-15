@@ -25,7 +25,7 @@ Every event has `seq` (1, 2, ...), `t`, `time` (`HH:MM:SS`) and `kind`. Kinds an
 | `status` | `name`, `status`, `change` (`on`/`off`), `mine` | a participant's visible state changed (hand raised, reaction...) |
 | `presence` | `name`, `change` (`joined`/`left`) | someone joined or left |
 | `screen` | `text` | something on screen asking for a response (poll, attendance popup) |
-| `check` | `audio`, `room` (null if not run), `silent`, `level`, `cost_usd` (running total), `participants` | one listen/look cycle, every ~4 s |
+| `check` | `audio`, `room` (runs every tick), `silent`, `level`, `cost_usd` (running total), `participants` | one listen/look cycle, every ~4 s |
 | `wake` | `score`, `by` (`audio`/`room`), `heard`, `timeline` | the decider was woken |
 | `decision` | `calls` (`[{tool, args}]`), `reason` | what the decider chose |
 | `action` | `action`, `args`, `result`, `summary`, `heard` | done in class (permission `auto`) |

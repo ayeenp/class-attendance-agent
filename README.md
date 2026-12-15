@@ -2,8 +2,9 @@
 
 ![How it works](docs/architecture.gif)
 
-Keeps you present in an online class while you're away. A cheap audio model listens to the last 8 seconds of class every
-~4 s, and a cheap text model watches the chat and participant list. When something may need you (your name, roll call,
+Keeps you present in an online class while you're away. Every ~4 s two cheap models run in parallel: an audio model listens
+to the last 8 seconds of class, and a text model reads the room's timeline (chat plus every participant's hands,
+reactions and other statuses over the last ~30 s). When something may need you (your name, roll call,
 "everyone type your student number", hands going up, a question to you), a small decider model picks what to do: answer
 the way your classmates do, or notify you. You choose what it may do by itself.
 
@@ -33,7 +34,7 @@ Every class gets a folder in `logs/` with a live event log (`events.jsonl`: what
 | Step | Default model | When |
 |---|---|---|
 | Listener: does this need the student? (0–1) | MiMo v2.6 Flash, audio | every ~4 s, skipped when silent |
-| Room check: are classmates responding to something? | Qwen 3.7 Flash | when chat or statuses change |
+| Room check: timeline of chat and participants' hands, reactions, statuses (0–1) | Qwen 3.7 Flash | every ~4 s, in parallel with the listener |
 | Transcript of the last ~12 s | MiMo v2.6 Flash | on wake |
 | Decider with tools | DeepSeek v4.1 Flash (fallback GPT-6 Luna) | on wake |
 

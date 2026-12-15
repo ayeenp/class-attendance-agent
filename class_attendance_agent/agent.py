@@ -229,15 +229,15 @@ class Agent:
         S = {'participants': len(ppl), 'others_by_status': {k: sorted(v)[:8] for k, v in tags.items() if v}, 'my_status': mine,
              'chat_last': [{'from': a, 'text': b} for a, b in chat[-8:]], 'on_screen': notes, 'already_done_by_me': self.done[-5:]}
         fa = self.pool.submit(self.llm.listen, prompts.listener(self.cfg, S), loud[-1]['b64']) if loud else None
-        need_room = TL.changed(tl) or self.n['checks'] == 0 or (notes and now - self.last_room > 20)
-        if need_room:
-            self.last_room = now
-        fr = self.pool.submit(self.llm.room, prompts.room(self.cfg, TL.for_room(tl))) if need_room else None
+        # both cheap models run on every tick, in parallel: MiMo on the newest audio window, Qwen on the room timeline
+        # (chat, hands, reactions and other participant statuses over the last ~30 s, plus anything on screen)
+        self.last_room = now
+        fr = self.pool.submit(self.llm.room, prompts.room(self.cfg, TL.for_room(tl)))
         pa = fa.result() if fa else 0.0
         pr = fr.result() if fr else 0.0
         self.n['checks'] += 1
         self.ev.emit('check', 'check audio %.2f room %.2f%s' % (pa, pr, '' if loud else ' (silent)'), quiet=True,
-                     audio=round(pa, 3), room=round(pr, 3) if fr else None, silent=not loud, level=max([c.get('level', 0) for c in new] or [0]),
+                     audio=round(pa, 3), room=round(pr, 3), silent=not loud, level=max([c.get('level', 0) for c in new] or [0]),
                      cost_usd=round(self.llm.cost, 5), participants=len(ppl))
         if max(pa, pr) < self.thr:
             self.cool = self.cool_base          # the moment passed: back to normal sensitivity
