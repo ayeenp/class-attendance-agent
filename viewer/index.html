@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>class-presence</title>
+<style>
+:root{--bg:#fafaf9;--fg:#1c1b19;--mute:#76726b;--line:#e7e5e1;--card:#fff;--acc:#2a5bd7;--act:#1f7a4d;--warn:#b4561d;--speech:#56524b;--chip:#f1efeb}
+@media (prefers-color-scheme:dark){:root{--bg:#161513;--fg:#ebe7e0;--mute:#9a958c;--line:#2c2a26;--card:#1d1c19;--acc:#7da2ff;--act:#5fc08c;--warn:#e8925a;--speech:#c9c3b8;--chip:#26241f}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+header{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:12px 20px}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+h1{font-size:15px;margin:0;font-weight:600}select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 8px}
+.stat{color:var(--mute);font-size:12.5px}.stat b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+.live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--act)}.live:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--act);animation:p 1.6s infinite}@keyframes p{50%{opacity:.3}}
+.chips{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}.chip{border:1px solid var(--line);background:var(--card);color:var(--mute);border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer}.chip.on{color:var(--fg);background:var(--chip)}
+canvas{width:100%;height:56px;display:block;margin-top:10px}
+main{max-width:980px;margin:0 auto;padding:8px 20px 80px}
+.ev{display:grid;grid-template-columns:64px 18px 1fr;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.t{color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums;padding-top:1px}
+.k{width:8px;height:8px;border-radius:50%;margin-top:6px;background:var(--line)}
+.speech .k{background:var(--speech);opacity:.5}.speech .b{color:var(--speech)}
+.chat .k{background:var(--acc);opacity:.55}.room .k{background:var(--mute)}
+.wake .k,.decision .k{background:var(--acc)}.action .k{background:var(--act)}.suggestion .k,.notify .k{background:var(--warn)}.error .k{background:#c33}
+.who{font-weight:600}.mine{color:var(--act)}.sub{color:var(--mute);font-size:12.5px}
+.box{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 12px}
+.action .box{border-color:color-mix(in srgb,var(--act) 45%,var(--line))}.suggestion .box,.notify .box{border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
+.tag{font-size:11px;letter-spacing:.02em;text-transform:uppercase;color:var(--mute);margin-right:6px}
+[dir=auto]{unicode-bidi:plaintext}
+#report{margin:16px 0;white-space:pre-wrap}.empty{color:var(--mute);padding:40px 0;text-align:center}
+</style></head><body>
+<header>
+ <div class="row"><h1>class-presence</h1><select id="sess"></select><span id="live"></span><span class="stat" id="stats"></span></div>
+ <div class="chips" id="chips"></div>
+ <canvas id="spark" height="56"></canvas>
+</header>
+<main><div id="report"></div><div id="list"></div></main>
+<script>
+const KINDS={speech:'Speech',chat:'Chat',room:'Room',agent:'Agent',errors:'Errors'};
+const GROUP={speech:'speech',chat:'chat',status:'room',presence:'room',screen:'room',wake:'agent',decision:'agent',action:'agent',suggestion:'agent',notify:'agent',session_start:'agent',session_end:'agent',error:'errors'};
+let on=new Set(['speech','chat','room','agent','errors']),sid=null,after=0,evs=[],checks=[],start=null,timer=null;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function chips(){$('#chips').innerHTML=Object.entries(KINDS).map(([k,v])=>`<span class="chip ${on.has(k)?'on':''}" data-k="${k}">${v}</span>`).join('');
+ document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{const k=c.dataset.k;on.has(k)?on.delete(k):on.add(k);chips();draw()})}
+function line(e){
+ const g=GROUP[e.kind];if(!g||!on.has(g))return '';
+ let b='';
+ if(e.kind==='speech')b=`<span dir="auto">${esc(e.text)}</span>`;
+ else if(e.kind==='chat')b=`<span class="who ${e.mine?'mine':''}" dir="auto">${esc(e.from)}</span>: <span dir="auto">${esc(e.text)}</span>`;
+ else if(e.kind==='status')b=`<span class="sub"><span dir="auto">${esc(e.name)}</span> ${e.change==='on'?'→':'✕'} ${esc(e.status)}</span>`;
+ else if(e.kind==='presence')b=`<span class="sub"><span dir="auto">${esc(e.name)}</span> ${esc(e.change)}</span>`;
+ else if(e.kind==='screen')b=`<span class="tag">On screen</span><span dir="auto">${esc(e.text)}</span>`;
+ else if(e.kind==='wake')b=`<span class="tag">Woke ${Math.round(e.score*100)}% · ${esc(e.by)}</span><span class="sub" dir="auto">${esc(e.heard)}</span>`;
+ else if(e.kind==='decision')b=`<span class="tag">Decided</span>${(e.calls||[]).map(c=>esc(c.tool)+(c.tool==='no_action'?'':' '+esc(JSON.stringify(c.args)))).join(', ')}${e.reason?`<div class="sub" dir="auto">${esc(e.reason)}</div>`:''}`;
+ else if(e.kind==='action')b=`<div class="box"><span class="tag">Did</span><b dir="auto">${esc(e.summary.replace(/^did /,''))}</b> <span class="sub">${esc(e.result)}</span></div>`;
+ else if(e.kind==='suggestion')b=`<div class="box"><span class="tag">Asked you</span><span dir="auto">${esc(e.summary.replace(/^suggested /,'would '))}</span></div>`;
+ else if(e.kind==='notify')b=`<div class="box"><span class="tag">Told you</span><span dir="auto">${esc(e.body)}</span></div>`;
+ else if(e.kind==='session_start')b=`<span class="tag">Started</span>${esc((e.class_||{}).name||(e.class_||{}).platform||'')} as <span dir="auto">${esc(e.me||'')}</span>`;
+ else if(e.kind==='session_end')b=`<span class="tag">Ended</span>${e.checks} checks · ${e.wakes} wakes · ${e.actions} actions · $${(+e.cost_usd).toFixed(4)}`;
+ else if(e.kind==='error')b=`<span class="tag">Error</span>${esc(e.where)}: ${esc(e.message)}`;
+ const cls=e.kind==='status'||e.kind==='presence'||e.kind==='screen'?'room':e.kind;
+ return `<div class="ev ${cls}"><div class="t">${esc(e.time)}</div><div class="k"></div><div class="b">${b}</div></div>`}
+function draw(){
+ const atBottom=innerHeight+scrollY>=document.body.scrollHeight-40;
+ const html=evs.map(line).join('');$('#list').innerHTML=html||'<div class="empty">Nothing yet.</div>';
+ if(atBottom)scrollTo(0,document.body.scrollHeight);spark()}
+function spark(){const c=$('#spark'),dpr=devicePixelRatio||1,w=c.clientWidth,h=56;c.width=w*dpr;c.height=h*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,h);
+ if(checks.length<2)return;const cs=getComputedStyle(document.documentElement),t0=checks[0].t,t1=checks.at(-1).t,X=t=>(t-t0)/Math.max(1,t1-t0)*w,Y=v=>h-4-v*(h-8);
+ const thr=(evs.find(e=>e.kind==='session_start')||{}).threshold||.3;x.strokeStyle=cs.getPropertyValue('--line');x.setLineDash([3,3]);x.beginPath();x.moveTo(0,Y(thr));x.lineTo(w,Y(thr));x.stroke();x.setLineDash([]);
+ for(const [k,col] of [['room','--mute'],['audio','--acc']]){x.strokeStyle=cs.getPropertyValue(col);x.lineWidth=1.25;x.beginPath();let f=1;for(const e of checks){const v=e[k];if(v==null)continue;f?x.moveTo(X(e.t),Y(v)):x.lineTo(X(e.t),Y(v));f=0}x.stroke()}
+ x.fillStyle=cs.getPropertyValue('--act');for(const e of evs)if(e.kind==='action'){x.beginPath();x.arc(X(e.t),6,3,0,7);x.fill()}}
+function stats(){const last=checks.at(-1),end=evs.find(e=>e.kind==='session_end'),n=k=>evs.filter(e=>e.kind===k).length;
+ const mins=start?((((end||last||{}).t||start)-start)/60).toFixed(0):0;
+ $('#stats').innerHTML=`<b>${mins}</b> min · <b>${checks.length}</b> checks · <b>${n('wake')}</b> wakes · <b>${n('action')}</b> actions · <b>${n('suggestion')+n('notify')}</b> told you · <b>$${(+((end||last||{}).cost_usd||0)).toFixed(4)}</b>`;
+ $('#live').innerHTML=end?'':'<span class="live">live</span>'}
+async function poll(){if(!sid)return;const r=await fetch(`/api/events?id=${encodeURIComponent(sid)}&after=${after}`).then(r=>r.json()).catch(()=>[]);
+ if(r.length){for(const e of r){after=Math.max(after,e.seq);if(e.kind==='check')checks.push(e);else evs.push(e);if(e.kind==='session_start')start=e.t}draw();stats()}
+ if(evs.some(e=>e.kind==='session_end')&&!$('#report').innerHTML){const rep=await fetch(`/api/report?id=${encodeURIComponent(sid)}`).then(r=>r.json());if(rep['report.md'])$('#report').innerHTML=`<div class="box" dir="auto">${esc(rep['report.md'])}</div>`}}
+async function open_(id){sid=id;after=0;evs=[];checks=[];start=null;$('#report').innerHTML='';$('#list').innerHTML='';history.replaceState(null,'','?id='+encodeURIComponent(id));await poll();clearInterval(timer);timer=setInterval(poll,2000)}
+(async()=>{chips();const s=await fetch('/api/sessions').then(r=>r.json());
+ $('#sess').innerHTML=s.map(x=>`<option value="${esc(x.id)}">${esc(x.id.slice(0,17).replace('_',' '))} · ${esc(x.name)}${x.done?'':' (live)'}</option>`).join('')||'<option>No classes logged yet</option>';
+ $('#sess').onchange=e=>open_(e.target.value);const want=new URLSearchParams(location.search).get('id');const id=s.find(x=>x.id===want)?want:(s[0]||{}).id;if(id){$('#sess').value=id;open_(id)}else $('#list').innerHTML='<div class="empty">No classes logged yet. Run python -m class_presence run</div>';
+ addEventListener('resize',spark)})();
+</script></body></html>

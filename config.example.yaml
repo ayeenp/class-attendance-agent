@@ -1,0 +1,57 @@
+# Copy to config.yaml (it is git-ignored). SETUP.md walks an agent through filling it in.
+
+profile:
+  # Structured, or replace this whole block with one paragraph of plain text (profile: "I'm ... my ID is ...").
+  name: Alex Morgan                 # as the teacher says it
+  display_name: Alex Morgan         # exactly as it appears in the participant list
+  name_variants: [Alex, Mr. Morgan, Morgan]
+  student_id: "40112345"
+  may_share: [student_id]           # facts the agent may post when the teacher asks everyone for them
+  other: Second-year CS student.    # anything else useful, in plain words
+
+class:
+  platform: Skyroom
+  language: Persian                 # the class language (also used for transcripts)
+  url_contains: vc.sharif.edu/ch/   # part of the class tab's URL
+  adapter: adapters/skyroom.js
+  cdp_url: http://127.0.0.1:9222    # your Chromium-based browser, started with --remote-debugging-port=9222
+  until: "14:30"                    # stop time (HH:MM today) or minutes from now ("90m"); empty = until the tab closes
+
+# Per action: auto = do it, tell = only notify you what it would do, off = never. Unlisted actions use default.
+permissions:
+  default: tell
+  send_chat: auto
+  set_hand: tell
+
+# Plain words, read by the decider every time.
+rules: |
+  Answer roll call with the word the others use. Post my student ID only when the teacher asks everyone for it.
+  If I'm asked a real question, write that my mic has a problem and notify me.
+
+llm:
+  base_url: https://openrouter.ai/api/v1   # any OpenAI-compatible endpoint
+  api_key_env: CLASS_PRESENCE_API_KEY      # the key is read from this environment variable, never from this file
+  audio_format: webm                       # what the listener accepts: webm, or wav/mp3 (needs ffmpeg)
+  models:
+    listener: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}     # hears 8 s of audio every ~4 s
+    transcriber: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}  # only on wake
+    room: {model: openai/gpt-6-luna, extra: {reasoning: {effort: none}}}              # reads chat/status changes
+    decider: {model: deepseek/deepseek-v4.1-flash-1214, extra: {reasoning: {effort: low}}}  # picks tools on wake
+    decider_fallback: {model: openai/gpt-6-luna, extra: {reasoning: {effort: low}}}
+
+# Apprise URLs (https://github.com/caronc/apprise/wiki). Desktop: dbus:// (Linux), macosx:// (macOS), windows://.
+# Phone: ntfy://my-secret-topic (free ntfy app), tgram://BOT_TOKEN/CHAT_ID. Empty = print only.
+notify:
+  urls: [dbus://]
+  report: true          # also send the end-of-class report
+
+agent:
+  threshold: 0.3        # wake the decider when the listener or room check is at least this sure
+  cooldown_s: 8
+  min_audio_level: 0.002  # skip silent windows without calling a model
+
+log:
+  dir: logs             # one folder per class: events.jsonl, run.log, report.md, report.json (docs/LOGS.md)
+  transcript: all       # all = a running transcript in the log (~1-2 cents/hour more), wakes = only when woken, off
+  summary: true         # end-of-class summary written by the decider model
+  report_language: English

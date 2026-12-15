@@ -1,0 +1,54 @@
+# Adapter interface
+
+An adapter is one JavaScript file that teaches class-presence one classroom (Skyroom, BigBlueButton, Meet, Zoom web,
+Adobe Connect, a university's own page...). It runs inside the class tab and defines `window.__cpAdapter`.
+Audio needs no adapter: `js/recorder.js` captures whatever the tab plays.
+
+```js
+window.__cpAdapter = {
+  name: 'my-platform',
+
+  // Called every ~4 s. Must be fast, must never click or change anything. Return what a person would see.
+  state() {
+    return {
+      me: 'My Name',                      // my display name in the room, if the page shows it (else null)
+      participants: [                     // everyone in the room
+        { name: 'Sara K', status: ['hand raised'] },   // any short visible states: 'hand raised', 'thumbs up',
+        { name: 'My Name', status: [] },               // 'away', 'speaking'... whatever this platform has
+      ],
+      chat: [ { from: 'Sara K', text: 'present' } ],   // last ~15 public chat messages, oldest first
+      notes: '',                          // anything else on screen that may ask for a response, as short text:
+                                          // an open poll, an attendance popup, a quiz banner. '' when nothing.
+    };
+  },
+
+  // What the agent may do. Only things this platform really has. Each one is offered to the decider as a tool,
+  // filtered by the user's permissions. Keep descriptions short and literal.
+  actions: {
+    send_chat: {
+      description: 'Type a message in the public class chat as me.',
+      params: { text: { type: 'string' } },
+      required: ['text'],
+      run({ text }, ctx) {
+        const box = document.querySelector('...');   // the chat input
+        box.focus();
+        return { keyboard: { text, press: 'Enter' } };  // let the runner type it with real key events
+      },
+    },
+    set_hand: {
+      description: 'Raise or lower my hand.',
+      params: { up: { type: 'boolean' } },
+      required: ['up'],
+      run({ up }, ctx) { /* click only if the current state differs; return a short string */ },
+    },
+    // react: { ... }, answer_poll: { ... }, confirm_attendance: { ... } — only if the platform has them.
+  },
+};
+```
+
+Rules for writing one:
+- `state()` is read-only and must not throw on a half-loaded page (return empty lists).
+- `run()` returns a short string or `{keyboard: {text, press}}`. It must act only on the user's own controls.
+- Never touch microphone, camera or screen sharing.
+- Prefer stable selectors (aria-label, title, data-* attributes) over generated class names.
+- Test with `python -m class_presence check`: it prints the state and the actions without running any.
