@@ -9,7 +9,7 @@ Each class run writes one folder: `logs/<YYYY-MM-DD_HHMMSS>_<class>/` (the base 
 | `report.json` | Final numbers and the summary (written when the run ends). |
 | `report.md` | Final report in plain words: what was taught, announcements, when you were needed, what the agent did, cost. |
 
-`python -m class_presence view` shows them as a timeline at http://127.0.0.1:8787 (live while a class runs).
+`python -m class_attendance_agent view` shows them as a timeline at http://127.0.0.1:8787 (live while a class runs).
 
 ## For agents
 To answer "what happened in class": read `report.md` first, then grep `events.jsonl` by `kind`. All times are local;

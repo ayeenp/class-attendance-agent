@@ -5,12 +5,12 @@ from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RECORDER = open(os.path.join(HERE, '..', 'js', 'recorder.js'), encoding='utf-8').read()
-TICK = r"""() => { const R = window.__cpRec, A = window.__cpAdapter; const c = R ? R.chunks.splice(0) : [];
+TICK = r"""() => { const R = window.__caRec, A = window.__caAdapter; const c = R ? R.chunks.splice(0) : [];
   let s = null, err = null; try { s = A ? A.state() : null; } catch (e) { err = String(e); }
   return JSON.stringify({ rec: !!R, adapter: !!A, sources: R ? R.sources : 0, ctxState: R ? R.ctxState : '', c: c.slice(-3), state: s, err }); }"""
-ACTIONS = r"""() => JSON.stringify(Object.entries((window.__cpAdapter || {}).actions || {}).map(([k, v]) =>
+ACTIONS = r"""() => JSON.stringify(Object.entries((window.__caAdapter || {}).actions || {}).map(([k, v]) =>
   ({ name: k, description: v.description || k, params: v.params || {}, required: v.required || Object.keys(v.params || {}) })))"""
-RUN = r"""async ([n, a, ctx]) => { const act = window.__cpAdapter.actions[n]; if (!act) return JSON.stringify({ error: 'no such action' });
+RUN = r"""async ([n, a, ctx]) => { const act = window.__caAdapter.actions[n]; if (!act) return JSON.stringify({ error: 'no such action' });
   const r = await act.run(a || {}, ctx || {}); return JSON.stringify(r === undefined ? null : r); }"""
 
 
@@ -35,7 +35,7 @@ class Browser:
         p = self.find()
         if not p:
             return 'class tab not found (url must contain %r)' % self.url_contains
-        a = p.evaluate('() => { ' + self.adapter_src + '\n return !!window.__cpAdapter; }')
+        a = p.evaluate('() => { ' + self.adapter_src + '\n return !!window.__caAdapter; }')
         r = p.evaluate(RECORDER)
         return 'recorder %s, adapter %s' % (r, 'ok' if a else 'missing')
 

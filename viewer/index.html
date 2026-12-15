@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>class-presence</title>
+<title>Class Attendance Agent</title>
 <style>
 :root{--bg:#fafaf9;--fg:#1c1b19;--mute:#76726b;--line:#e7e5e1;--card:#fff;--acc:#2a5bd7;--act:#1f7a4d;--warn:#b4561d;--speech:#56524b;--chip:#f1efeb}
 @media (prefers-color-scheme:dark){:root{--bg:#161513;--fg:#ebe7e0;--mute:#9a958c;--line:#2c2a26;--card:#1d1c19;--acc:#7da2ff;--act:#5fc08c;--warn:#e8925a;--speech:#c9c3b8;--chip:#26241f}}
@@ -27,7 +27,7 @@ main{max-width:980px;margin:0 auto;padding:8px 20px 80px}
 #report{margin:16px 0;white-space:pre-wrap}.empty{color:var(--mute);padding:40px 0;text-align:center}
 </style></head><body>
 <header>
- <div class="row"><h1>class-presence</h1><select id="sess"></select><span id="live"></span><span class="stat" id="stats"></span></div>
+ <div class="row"><h1>Class Attendance Agent</h1><select id="sess"></select><span id="live"></span><span class="stat" id="stats"></span></div>
  <div class="chips" id="chips"></div>
  <canvas id="spark" height="56"></canvas>
 </header>
@@ -77,6 +77,6 @@ async function poll(){if(!sid)return;const r=await fetch(`/api/events?id=${encod
 async function open_(id){sid=id;after=0;evs=[];checks=[];start=null;$('#report').innerHTML='';$('#list').innerHTML='';history.replaceState(null,'','?id='+encodeURIComponent(id));await poll();clearInterval(timer);timer=setInterval(poll,2000)}
 (async()=>{chips();const s=await fetch('/api/sessions').then(r=>r.json());
  $('#sess').innerHTML=s.map(x=>`<option value="${esc(x.id)}">${esc(x.id.slice(0,17).replace('_',' '))} · ${esc(x.name)}${x.done?'':' (live)'}</option>`).join('')||'<option>No classes logged yet</option>';
- $('#sess').onchange=e=>open_(e.target.value);const want=new URLSearchParams(location.search).get('id');const id=s.find(x=>x.id===want)?want:(s[0]||{}).id;if(id){$('#sess').value=id;open_(id)}else $('#list').innerHTML='<div class="empty">No classes logged yet. Run python -m class_presence run</div>';
+ $('#sess').onchange=e=>open_(e.target.value);const want=new URLSearchParams(location.search).get('id');const id=s.find(x=>x.id===want)?want:(s[0]||{}).id;if(id){$('#sess').value=id;open_(id)}else $('#list').innerHTML='<div class="empty">No classes logged yet. Run python -m class_attendance_agent run</div>';
  addEventListener('resize',spark)})();
 </script></body></html>

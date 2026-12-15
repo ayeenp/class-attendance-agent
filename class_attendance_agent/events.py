@@ -3,7 +3,7 @@
   report.json   final numbers, written at the end
   report.md     final report in plain words, written at the end
   run.log       the same events as human-readable lines
-Readable by the viewer (python -m class_presence view) and by any agent (plain files)."""
+Readable by the viewer (python -m class_attendance_agent view) and by any agent (plain files)."""
 import os, re, json, time, threading
 
 

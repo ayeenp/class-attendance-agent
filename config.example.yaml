@@ -30,7 +30,7 @@ rules: |
 
 llm:
   base_url: https://openrouter.ai/api/v1   # any OpenAI-compatible endpoint
-  api_key_env: CLASS_PRESENCE_API_KEY      # the key is read from this environment variable, never from this file
+  api_key_env: CLASS_ATTENDANCE_API_KEY      # the key is read from this environment variable, never from this file
   audio_format: webm                       # what the listener accepts: webm, or wav/mp3 (needs ffmpeg)
   models:
     listener: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}     # hears 8 s of audio every ~4 s

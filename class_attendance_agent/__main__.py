@@ -1,4 +1,4 @@
-"""python -m class_presence {run,check,test-llm} -c config.yaml"""
+"""python -m class_attendance_agent {run,check,test-llm} -c config.yaml"""
 import argparse, os, sys, time, json
 import yaml
 
@@ -57,7 +57,7 @@ def test_llm(cfg):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog='class_presence')
+    ap = argparse.ArgumentParser(prog='class_attendance_agent')
     ap.add_argument('cmd', choices=['run', 'check', 'test-llm', 'view'])
     ap.add_argument('--port', type=int, default=8787)
     ap.add_argument('-c', '--config', default='config.yaml')

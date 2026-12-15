@@ -1,5 +1,5 @@
 // Skyroom (skyroom.online, vc.<university> rooms). Tested Dec 2026, Persian UI.
-window.__cpAdapter = {
+window.__caAdapter = {
   name: 'skyroom',
   state() {
     const rows = [...document.querySelectorAll('row.user-row')].filter(r => r.offsetParent);

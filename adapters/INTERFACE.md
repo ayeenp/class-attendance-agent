@@ -1,11 +1,11 @@
 # Adapter interface
 
-An adapter is one JavaScript file that teaches class-presence one classroom (Skyroom, BigBlueButton, Meet, Zoom web,
-Adobe Connect, a university's own page...). It runs inside the class tab and defines `window.__cpAdapter`.
+An adapter is one JavaScript file that teaches class-attendance-agent one classroom (Skyroom, BigBlueButton, Meet, Zoom web,
+Adobe Connect, a university's own page...). It runs inside the class tab and defines `window.__caAdapter`.
 Audio needs no adapter: `js/recorder.js` captures whatever the tab plays.
 
 ```js
-window.__cpAdapter = {
+window.__caAdapter = {
   name: 'my-platform',
 
   // Called every ~4 s. Must be fast, must never click or change anything. Return what a person would see.
@@ -51,4 +51,4 @@ Rules for writing one:
 - `run()` returns a short string or `{keyboard: {text, press}}`. It must act only on the user's own controls.
 - Never touch microphone, camera or screen sharing.
 - Prefer stable selectors (aria-label, title, data-* attributes) over generated class names.
-- Test with `python -m class_presence check`: it prints the state and the actions without running any.
+- Test with `python -m class_attendance_agent check`: it prints the state and the actions without running any.

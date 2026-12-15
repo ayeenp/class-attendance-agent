@@ -2,8 +2,8 @@
   // Platform-independent audio capture. Mixes every playing <audio>/<video> (WebRTC srcObject or file) into one
   // stream and keeps two staggered 8 s recorders, so every ~4 s there is a fresh 8 s window (no name cut in half).
   // Each chunk carries its peak level so silent windows can be skipped without calling a model.
-  if (window.__cpRec) return 'already';
-  const st = window.__cpRec = { chunks: [], n: 0, sources: 0, ctxState: '' };
+  if (window.__caRec) return 'already';
+  const st = window.__caRec = { chunks: [], n: 0, sources: 0, ctxState: '' };
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   const dest = ctx.createMediaStreamDestination();
   const an = ctx.createAnalyser(); an.fftSize = 1024; const buf = new Float32Array(1024);
@@ -18,7 +18,7 @@
       if (hookedEls.has(el) || el.paused || !el.captureStream) return;
       try { const s = el.captureStream(); if (s.getAudioTracks().length && add(s)) hookedEls.add(el); } catch (e) {}
     });
-    const A = window.__cpAdapter;
+    const A = window.__caAdapter;
     if (A && A.audioStreams) { try { (A.audioStreams() || []).forEach(add); } catch (e) {} }
     if (ctx.state === 'suspended') ctx.resume();
     st.ctxState = ctx.state;

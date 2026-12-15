@@ -1,4 +1,4 @@
-"""python -m class_presence view: a small local web page with the timeline of every logged class (live while it runs)."""
+"""python -m class_attendance_agent view: a small local web page with the timeline of every logged class (live while it runs)."""
 import os, json, http.server, urllib.parse
 from .events import read
 
@@ -44,7 +44,7 @@ def serve(root, port):
             self.send(404, '{}')
 
     s = http.server.ThreadingHTTPServer(('127.0.0.1', port), H)
-    print('class-presence viewer: http://127.0.0.1:%d  (logs in %s)' % (port, root), flush=True)
+    print('class-attendance-agent viewer: http://127.0.0.1:%d  (logs in %s)' % (port, root), flush=True)
     try:
         s.serve_forever()
     except KeyboardInterrupt:

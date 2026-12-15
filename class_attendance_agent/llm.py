@@ -7,7 +7,7 @@ NUM = re.compile(r'(?<![\d.])(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)(?![\d.])')
 class LLM:
     def __init__(self, cfg, log):
         self.base = cfg.get('base_url', 'https://openrouter.ai/api/v1').rstrip('/')
-        self.key = os.environ.get(cfg.get('api_key_env', 'CLASS_PRESENCE_API_KEY'), '')
+        self.key = os.environ.get(cfg.get('api_key_env', 'CLASS_ATTENDANCE_API_KEY'), '')
         self.models = cfg.get('models', {})
         self.audio_format = cfg.get('audio_format', 'webm')
         self.log = log
