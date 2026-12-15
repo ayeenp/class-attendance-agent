@@ -183,6 +183,7 @@ window.__caAdapter = (() => {
         description: 'Type a message in the class chat (the Everyone tab) as me.',
         params: { text: { type: 'string' } }, required: ['text'],
         run({ text }) {
+          if (!String(text || '').trim()) return { ok: false, error: 'empty text' };
           const d = doc(), pod = chatPod(d);
           if (!pod) return 'chat pod not found';
           const everyone = pod.querySelector('[id^="chatIndex_0"]');
@@ -228,7 +229,7 @@ window.__caAdapter = (() => {
         },
       },
       answer_poll: {
-        description: 'Answer the open poll by picking one of its options (number from 1, or the option text).',
+        description: 'Answer the open poll by picking one of its options (number from 1, or the option text). Never changes an answer already given.',
         params: { option: { type: 'string' }, question: { type: 'string', description: 'part of the question, only if several polls are open' } },
         required: ['option'],
         run({ option, question }) {
@@ -237,11 +238,14 @@ window.__caAdapter = (() => {
           if (question) ps = ps.filter(p => p.q.toLowerCase().includes(String(question).toLowerCase())) ;
           if (!ps.length) return 'no open poll';
           if (ps.length > 1) return 'several polls are open: say which with question';
-          const p = ps[0], s = String(option).trim(), n = /^\d+$/.test(s) ? +s : 0;
+          const p = ps[0], s = String(option ?? '').trim(), n = /^\d+$/.test(s) ? +s : 0;
+          if (!s) return { ok: false, error: 'no option given' };
           const o = n ? p.opts[n - 1] : (p.opts.find(x => x.label === s) || p.opts.find(x => x.label.toLowerCase().includes(s.toLowerCase())));
           if (!o) return 'no such option: ' + s;
           if (!o.open) return 'that poll is closed';
           if (o.checked) return 'already answered ' + o.label;
+          const mine = p.opts.find(x => x.checked);   // never change a vote already given (by the student or an earlier wake)
+          if (mine) return 'already answered ' + mine.label + ', not changing it';
           o.input.click(); return 'answered ' + o.label;
         },
       },

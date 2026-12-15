@@ -1,16 +1,17 @@
 """Every AI call goes to one OpenAI-compatible endpoint (config "llm")."""
-import os, re, json, base64, subprocess, collections, requests
+import os, re, json, time, base64, subprocess, collections, requests
 
 NUM = re.compile(r'(?<![\d.])(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)(?![\d.])')
 
 
 class LLM:
-    def __init__(self, cfg, log):
+    def __init__(self, cfg, log, note=None):
         self.base = cfg.get('base_url', 'https://openrouter.ai/api/v1').rstrip('/')
         self.key = os.environ.get(cfg.get('api_key_env', 'CLASS_ATTENDANCE_API_KEY'), '')
         self.models = cfg.get('models', {})
         self.audio_format = cfg.get('audio_format', 'webm')
-        self.log = log
+        self.log = log                          # a failure the user should see (an `error` event)
+        self.note = note or (lambda m: None)    # a retried blip (a `note` event)
         self.cost = 0.0
         self.cost_by_role = collections.Counter()
         self.calls = collections.Counter()
@@ -27,7 +28,13 @@ class LLM:
             body.setdefault('usage', {'include': True})
         r = requests.post(self.base + '/chat/completions', headers={'Authorization': 'Bearer ' + self.key}, json=body, timeout=timeout)
         if not r.ok:
-            raise RuntimeError('%s %s' % (r.status_code, r.text[:200]))
+            e = RuntimeError('%s %s' % (r.status_code, r.text[:200]))
+            e.status = r.status_code
+            try:
+                e.retry_after = float(r.headers.get('Retry-After') or 0)
+            except ValueError:
+                e.retry_after = 0
+            raise e
         j = r.json()
         c = float((j.get('usage') or {}).get('cost') or 0)
         self.cost += c; self.cost_by_role[_role or role] += c
@@ -41,14 +48,29 @@ class LLM:
                              input=base64.b64decode(b64), capture_output=True, timeout=20).stdout
         return {'data': base64.b64encode(out).decode(), 'format': self.audio_format}
 
+    @staticmethod
+    def transient(e):
+        """Worth one retry: rate limit (429), a 5xx, a timeout or a dropped connection."""
+        st = getattr(e, 'status', None)
+        return st == 429 or (st or 0) >= 500 or isinstance(e, (requests.Timeout, requests.ConnectionError))
+
     def _prob(self, role, messages, timeout=8):
-        for _ in (1, 2):
+        """One 0-1 number. Retries once (after a short pause on a rate limit or timeout); logs an error only when the
+        retry fails too, so one blip is not an error in the log."""
+        last = None
+        for attempt in (1, 2):
             try:
                 x = NUM.search(self.chat(role, messages, timeout=timeout, max_tokens=8).get('content') or '')
                 if x:
                     return float(x.group(1))
+                last = 'no number in the answer'
             except Exception as e:
-                self.log('%s error %r' % (role, e))
+                last = e
+                if attempt == 1:
+                    self.note('%s error %r, retrying' % (role, e))
+                if attempt == 1 and self.transient(e):
+                    time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
+        self.log('%s error %r (after a retry)' % (role, last))
         return 0.0
 
     def listen(self, prompt, b64):
@@ -67,12 +89,34 @@ class LLM:
             self.log('transcriber error %r' % e)
             return ''
 
-    def decide(self, system, ctx, tools):
+    def check_key(self, timeout=15):
+        """One cheap call that only checks the key. Returns (ok, detail). OpenRouter: GET /key; others: GET /models."""
+        url = self.base + ('/key' if 'openrouter.ai' in self.base else '/models')
+        try:
+            r = requests.get(url, headers={'Authorization': 'Bearer ' + self.key}, timeout=timeout)
+        except Exception as e:
+            return None, 'could not reach %s: %s' % (self.base, type(e).__name__)
+        if r.status_code in (401, 403):
+            return False, '%d from %s: the key was refused (%s)' % (r.status_code, self.base, r.text[:120].strip())
+        if not r.ok:
+            return None, '%s answered %d to %s (key not verified)' % (self.base, r.status_code, url.rsplit('/', 1)[1])
+        try:
+            d = (r.json() or {}).get('data') or {}
+            if isinstance(d, dict) and 'limit_remaining' in d and d['limit_remaining'] is not None and d['limit_remaining'] <= 0:
+                return False, 'the key works but has no credit left (limit_remaining %s)' % d['limit_remaining']
+        except Exception:
+            pass
+        return True, 'accepted by %s' % self.base
+
+    def decide(self, system, ctx, tools, raise_errors=False):
         fn = [{'type': 'function', 'function': {'name': t['name'], 'description': t['description'],
                'parameters': {'type': 'object', 'properties': t['params'], 'required': t['required']}}} for t in tools]
         msgs = [{'role': 'system', 'content': system}, {'role': 'user', 'content': json.dumps(ctx, ensure_ascii=False)}]
-        roles = ['decider'] + (['decider_fallback'] if 'decider_fallback' in self.models else [])
-        for role in roles:
+        # the decider twice (a missing tool call or a rate limit is often a one-off), then the fallback model
+        roles = ['decider', 'decider'] + (['decider_fallback'] if 'decider_fallback' in self.models else [])
+        for i, role in enumerate(roles):
+            if role is None:
+                continue
             try:
                 m = self.chat(role, msgs, timeout=20, max_tokens=600, tools=fn, tool_choice='required')
                 calls = []
@@ -83,7 +127,14 @@ class LLM:
                         calls.append((c['function']['name'], {}))
                 if calls:
                     return calls
-                self.log('%s returned no tool call' % role)
+                self.note('%s returned no tool call, retrying' % role)
             except Exception as e:
-                self.log('%s error %r' % (role, e))
+                if raise_errors:
+                    raise
+                self.note('%s error %r, retrying' % (role, e))
+                if i == 0 and not self.transient(e):
+                    roles[1] = None   # a hard error (bad model, 400): go straight to the fallback
+                elif self.transient(e):
+                    time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
+        self.log('decider failed after %d attempts (no tool call or errors); nothing was done for this wake' % len([r for r in roles if r]))
         return [('no_action', {'reason': 'decider failed'})]

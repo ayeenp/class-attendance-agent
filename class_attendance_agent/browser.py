@@ -1,9 +1,11 @@
 """Connects to the class tab and runs the recorder and the platform adapter inside it.
 
 Two ways to get a browser (config class.browser):
-  attach  use the student's own Chromium-based browser started with --remote-debugging-port (class.cdp_url)
-  launch  open a separate window of Chrome/Edge (or Playwright's Chromium) with its own profile, kept between runs
-  auto    (default) attach if that port answers, otherwise launch
+  launch  (default; also what `auto` means) open a separate Chrome/Edge (or Playwright's Chromium) with its own profile
+          (~/.class-attendance-agent/browser, kept between runs; class.headless: true hides the window)
+  attach  use the student's own Chromium-based browser started with --remote-debugging-port (class.cdp_url). Only when
+          set explicitly: the agent then works in a browser it did not start, so it touches only the class tab and closes
+          that tab at the end if it opened it.
 With class.url set, the tab is opened if it is not already open, and the platform's join helper (if any) enters the room."""
 import json, os, re, time, urllib.parse, urllib.request
 from playwright.sync_api import sync_playwright
@@ -31,19 +33,32 @@ def _cdp_up(url):
 
 
 class Browser:
-    def __init__(self, c, log=print):
-        self.c, self.log = c, log
+    def __init__(self, c, log=print, on_state=None, profile=None):
+        self.c, self.log, self.on_state = c, log, on_state
+        self.profile = profile or PROFILE
         self.url = c.get('url') or ''
         self.url_contains = c.get('url_contains') or self._key(self.url)
         self.pw = sync_playwright().start()
-        mode = c.get('browser', 'auto')
+        mode = c.get('browser') or 'launch'
         cdp = c.get('cdp_url', 'http://127.0.0.1:9222')
-        if mode == 'attach' or (mode == 'auto' and _cdp_up(cdp)):
-            self.browser = self.pw.chromium.connect_over_cdp(cdp); self.ctx = self.browser.contexts[0]; self.mode = 'attach'
-        else:
-            self.browser = None; self.ctx = self._launch(); self.mode = 'launch'
-            for s in platforms.init_scripts():   # before any page loads (e.g. Adobe Connect's audio tap)
-                self.ctx.add_init_script(s)
+        self.opened_tab = False      # True when this run opened the class tab itself (closed again at the end)
+        self.found_open = False      # attach: the class tab was already open
+        self.reloaded = False
+        self.title = ''
+        try:
+            if mode == 'attach':
+                if not _cdp_up(cdp):
+                    raise RuntimeError('no browser answers at %s (start it with --remote-debugging-port, see SETUP.md, '
+                                       'or use class.browser: launch)' % cdp)
+                self.browser = self.pw.chromium.connect_over_cdp(cdp); self.ctx = self.browser.contexts[0]; self.mode = 'attach'
+                self.desc = 'attached to your browser at %s' % cdp
+            else:
+                self.browser = None; self.ctx = self._launch(); self.mode = 'launch'
+                for s in platforms.init_scripts():   # before any page loads (e.g. Adobe Connect's audio tap)
+                    self.ctx.add_init_script(s)
+        except Exception:
+            self.pw.stop(); raise
+        self.log('browser: ' + self.desc)
         self.page = None
         self.platform = None
         self.adapter_src = None
@@ -56,17 +71,26 @@ class Browser:
         return u.netloc + u.path.rstrip('/')
 
     def _launch(self):
-        os.makedirs(PROFILE, exist_ok=True)
-        kw = dict(user_data_dir=PROFILE, headless=bool(self.c.get('headless', False)), viewport=None, permissions=[],
+        os.makedirs(self.profile, exist_ok=True)
+        kw = dict(user_data_dir=self.profile, headless=bool(self.c.get('headless', False)), viewport=None, permissions=[],
                   args=['--autoplay-policy=no-user-gesture-required'],
                   ignore_default_args=[] if self.c.get('mute', False) else ['--mute-audio'])
+        errs = []
         for ch in ([self.c['channel']] if self.c.get('channel') else ['chrome', 'msedge', None]):
             try:
                 ctx = self.pw.chromium.launch_persistent_context(channel=ch, **kw) if ch else self.pw.chromium.launch_persistent_context(**kw)
-                self.log('opened a separate browser window (%s), profile %s' % (ch or 'chromium', PROFILE)); return ctx
+                self.desc = 'launched its own %s%s, profile %s' % (ch or 'Playwright Chromium', ' (headless)' if kw['headless'] else ' window', self.profile)
+                return ctx
             except Exception as e:
-                last = e
-        raise SystemExit('Could not start a browser: %s\nInstall Chrome or Edge, or run: python -m playwright install chromium' % last)
+                errs.append((ch or 'chromium', str(e)))
+        # report the first real failure: the later fallbacks usually only say "not installed", which hides it
+        real = [x for x in errs if "Executable doesn't exist" not in x[1] and 'is not found' not in x[1] and 'not installed' not in x[1].lower()]
+        ch, last = (real or errs)[0]
+        msg = '%s: %s' % (ch, last.split('\n')[0][:300])
+        if any(k in last for k in ('ProcessSingleton', 'SingletonLock', 'user data directory is already in use')) or \
+                ('profile' in last.lower() and 'in use' in last.lower()):
+            msg = 'the browser profile %s is in use by another run (one launched browser at a time)' % self.profile
+        raise RuntimeError('could not start a browser: %s. Install Chrome or Edge, or run: python -m playwright install chromium' % msg)
 
     def _init_page(self, p):
         """Attach mode: add the adapters' @init scripts to this tab only (never to the student's other tabs)."""
@@ -82,8 +106,6 @@ class Browser:
         except Exception as e:
             self.log('could not add init scripts to the class tab: %r' % e)
 
-    def tabs(self):
-        return [p.url for p in self.ctx.pages]
 
     def find(self):
         if self.page and not self.page.is_closed():
@@ -100,20 +122,42 @@ class Browser:
                 return 'class tab not found (set class.url, or class.url_contains to match an open tab)'
             blank = next((x for x in self.ctx.pages if x.url in ('about:blank', 'chrome://newtab/')), None) if self.mode == 'launch' else None
             p = self.page = blank or self.ctx.new_page()
+            self.opened_tab = self.opened_tab or not blank
             self._init_page(p)
             p.goto(self.url, wait_until='domcontentloaded', timeout=60000)
         elif self.mode == 'attach':
             self._init_page(p)   # an already open tab: the scripts apply from its next load
+            self.found_open = True
+        try:
+            self.title = (p.title() or '').strip()
+        except Exception:
+            pass
         plat = platforms.resolve(self.c.get('adapter', 'auto'), p.url or self.url, p)
         if not plat:
-            return ('no built-in adapter for %s. Built in: %s. Ask your coding agent to write one (SETUP.md, step 5).'
-                    % (p.url, ', '.join(x['name'] for x in platforms.available())))
+            return ('no adapter for %s. Installed: %s. Write one (caa adapter new <platform>, SETUP.md step 6) or pass '
+                    '--adapter <name or path>' % (p.url, ', '.join(x['name'] for x in platforms.available())))
         self.platform = plat
         self.adapter_src = open(plat['path'], encoding='utf-8').read()
+        if getattr(self, 'found_open', False) and plat.get('init') and not self.reloaded and self.c.get('reload_for_audio', True):
+            # a tab that was open before the agent started has no audio tap (it must be there before the page loads):
+            # reload it once; the join helper then enters the room again if the reload left it
+            try:
+                if not p.evaluate(TAPPED):
+                    self.reloaded = True
+                    self.log('reloading the class tab once so its audio can be captured (it was open before the agent started)')
+                    p.reload(wait_until='domcontentloaded', timeout=60000)
+            except Exception as e:
+                self.log('could not reload the class tab: %r' % e)
         j = platforms.JOIN.get(plat['name'])
         if j and self.c.get('join', True):
             name = self.c.get('_join_name')
-            r = j(p, name, self.log, int(self.c.get('join_timeout_min', 30)) * 60)
+            if self.on_state:
+                self.on_state('joining')
+            r = j(p, name, self.log, int(float(self.c.get('join_timeout_min', 30)) * 60), state=self.on_state)
+            try:
+                self.title = (p.title() or '').strip() or self.title
+            except Exception:
+                pass
             return 'platform %s, %s' % (plat['name'], r)
         return 'platform %s (sign in and enter the room in that tab yourself if needed)' % plat['name']
 
@@ -127,7 +171,7 @@ class Browser:
         r = p.evaluate(RECORDER)
         note = ''
         if (self.platform or {}).get('init') and not p.evaluate(TAPPED):
-            note = ' (audio tap missing: the tab was open before the agent started; reload it once so audio can be captured)'
+            note = ' (audio tap missing: the tab was open before the agent started; reload the class tab once so audio can be captured)'
         return 'recorder %s, adapter %s%s' % (r, 'ok' if a else 'missing', note)
 
     def tick(self):
@@ -163,10 +207,16 @@ class Browser:
         except Exception:
             pass
 
-    def stop(self, close_window=False):
+    def stop(self):
+        """Launch mode: closes the browser it started. Attach mode: closes only the class tab if this run opened it, then
+        disconnects; the student's browser and their other tabs stay as they were."""
         self.teardown()
         try:
-            if self.mode == 'launch' and close_window:
+            if self.mode == 'launch':
                 self.ctx.close()
+            elif self.opened_tab and self.page and not self.page.is_closed():
+                self.page.close()
+        except Exception:
+            pass
         finally:
-            self.pw.stop()   # attach mode: disconnects only, the student's browser stays open
+            self.pw.stop()

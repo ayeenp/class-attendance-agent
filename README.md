@@ -21,15 +21,21 @@ the way your classmates do, or notify you. You choose what it may do by itself.
 git clone https://github.com/ayeenp/class-attendance-agent && cd class-attendance-agent
 python3 -m venv .venv && . .venv/bin/activate && pip install -e .
 export CLASS_ATTENDANCE_API_KEY=sk-or-...
-caa setup --name "Alex Morgan" --student-id 40112345 --allow send_chat=auto --notify ntfy://my-secret-topic
-caa doctor
+caa setup --name "Alex Morgan" --display-name "Alex Morgan" --student-id 40112345 --language English \
+  --allow send_chat=auto --notify ntfy://my-secret-topic
+caa doctor --send-test --url https://vc.example.edu/ch/my-class
 caa join https://vc.example.edu/ch/my-class --until 14:30
 caa report
 ```
+`--display-name` must be exactly how your name shows in the participant list (that is how it finds you). Skyroom and
+Adobe Connect links work as they are; **other platforms need a small adapter first** (`caa adapter new`, see
+[SETUP.md](SETUP.md) step 6). No display (a server)? Add `--headless true` to `caa setup`. `caa` is available while the
+venv is active (`. .venv/bin/activate`).
+
 Or give [SETUP.md](SETUP.md) to your coding agent and ask it to set things up.
 
 ## Logs and report
-Every class gets a folder in `logs/` with a live event log (`events.jsonl`: what was said, chat, hands and other states, every wake, decision and action, running cost) and, at the end, `report.md`: what was taught, announcements, when you were needed, what the agent did, and the cost. `caa view` opens a timeline of it in your browser (live while the class runs). The format is in [docs/LOGS.md](docs/LOGS.md), so your own agent can read it too.
+Every class gets a folder in `~/.class-attendance-agent/logs/` (next to your config) with a live event log (`events.jsonl`: what was said, chat, hands and other states, every wake, decision and action, running cost) and, at the end, `report.md`: what was taught, announcements, when you were needed, what the agent did, and the cost. `caa view` serves a timeline of it at http://127.0.0.1:8787 (live while the class runs). The format is in [docs/LOGS.md](docs/LOGS.md), so your own agent can read it too.
 
 ## Models and cost
 | Step | Default model | When |

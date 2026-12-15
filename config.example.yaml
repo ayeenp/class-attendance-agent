@@ -14,9 +14,12 @@ class:
   language: Persian                 # the class language (also used for transcripts)
   url: https://vc.example.edu/ch/my-class   # the class link (or pass it to: caa join <link>)
   adapter: auto                     # auto = pick by link (caa adapter list), or a name / path to a .js
-  browser: auto                     # auto: attach to cdp_url if it answers, else open its own window; attach; launch
-  cdp_url: http://127.0.0.1:9222    # your Chromium-based browser, started with --remote-debugging-port=9222
-  until: "14:30"                    # 14:30, 2:30pm, 90m, 1.5h; empty = until the tab closes
+  browser: launch                   # launch: its own browser and profile (default); attach: your browser at cdp_url
+  headless: false                   # launch: true hides the window (servers, no display)
+  cdp_url: http://127.0.0.1:9222    # attach only: your Chromium-based browser, started with --remote-debugging-port=9222
+  until: "14:30"                    # 14:30, 2:30pm, 90m, 1.5h (a bare number is minutes); empty = until the tab closes
+  join_timeout_min: 30              # how long to wait for the host to open the room / let guests in
+  reload_for_audio: true            # attach: reload a class tab that was open before the agent started (for audio)
 
 # Per action: auto = do it, tell = only notify you what it would do, off = never. Unlisted actions use default.
 permissions:
@@ -50,10 +53,13 @@ agent:
   threshold: 0.3        # wake the decider when the listener or room check is at least this sure
   cooldown_s: 8          # after a wake; doubles while the same moment continues (up to max_cooldown_s)
   max_cooldown_s: 60
+  calm_s: 20             # both checks under the threshold this long = the moment passed, cooldown back to cooldown_s
+  repeat_window_s: 180   # a cue like one already handled in this window (same words, nothing new in chat or statuses)...
+  repeat_similarity: 0.7 # ...is not asked again once the decider said no_action or was asked twice (event "skip")
   min_audio_level: 0.002  # skip silent windows without calling a model
 
 log:
-  dir: logs             # one folder per class: events.jsonl, run.log, report.md, report.json (docs/LOGS.md)
+  dir: logs             # relative to this file; one folder per class: events.jsonl, run.log, report.md, report.json (docs/LOGS.md)
   transcript: all       # all = a running transcript in the log (~1-2 cents/hour more), wakes = only when woken, off
   summary: true         # end-of-class summary written by the decider model
   report_language: English

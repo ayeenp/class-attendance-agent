@@ -1,6 +1,6 @@
 """Main loop: listen and look at the room every ~4 s with cheap models; when something may need the student, wake the
 decider, which acts through the adapter's actions within the student's permissions. Everything goes to the event log."""
-import re, time, json, datetime, collections, concurrent.futures as cf
+import re, time, json, datetime, traceback, urllib.parse, collections, concurrent.futures as cf
 from . import prompts, timeline as TL, report
 from .browser import Browser
 from .llm import LLM
@@ -19,18 +19,19 @@ class ConfigError(Exception):
 
 
 def parse_until(v, now=None):
-    """'14:30', '2:30pm', '14:30:00' (today), '90', '90m', '90 min', '1.5h', '2 hours' (from now). Empty = until the tab
-    closes. A clock time that has already passed today is an error, not 'run forever'."""
+    """'14:30', '2:30pm', '14:30:00' (today), '90m', '90 min', '1.5h', '2 hours' (from now); a bare number ('90') is
+    minutes. Empty = until the tab closes. A duration of 0 and a clock time that has already passed today are errors,
+    not 'end at once' or 'run forever'."""
     if v in (None, ''):
         return None
     now = now or time.time()
     s = str(v).strip().lower().replace(' ', '')
-    m = re.fullmatch(r'(\d+(?:\.\d+)?)(m|min|mins|minute|minutes)?', s)
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)(m|min|mins|minute|minutes)?', s) or re.fullmatch(r'(\d+(?:\.\d+)?)(h|hr|hrs|hour|hours)', s)
     if m:
-        return now + 60 * float(m.group(1))
-    m = re.fullmatch(r'(\d+(?:\.\d+)?)(h|hr|hrs|hour|hours)', s)
-    if m:
-        return now + 3600 * float(m.group(1))
+        n = float(m.group(1)) * (3600 if (m.group(2) or 'm').startswith('h') else 60)
+        if n <= 0:
+            raise ConfigError('until: %r is zero. Give a duration like 90m or a time like 14:30.' % v)
+        return now + n
     m = re.fullmatch(r'(\d{1,2})(?::(\d{2}))?(?::\d{2})?(am|pm)?', s)
     if m and (m.group(2) or m.group(3)):
         h, mi = int(m.group(1)), int(m.group(2) or 0)
@@ -47,6 +48,55 @@ def parse_until(v, now=None):
     raise ConfigError('until: %r not understood. Use a time like 14:30 or 2:30pm, or a duration like 90m or 1.5h.' % v)
 
 
+YOU = re.compile(r'\s*\((you|me|شما|من)\)\s*$', re.I)
+
+
+def bare(name):
+    """A participant name without a trailing "(You)" / "(me)" marker."""
+    return YOU.sub('', name or '').strip()
+
+
+def mask(v):
+    """'40112345' -> '******45': facts stay out of the logs (they are still given to the decider)."""
+    v = str(v)
+    return '*' * max(0, len(v) - 2) + v[-2:] if len(v) > 3 else '***'
+
+
+def masked_profile(p):
+    """The profile as written to events.jsonl: names kept (needed to read the log), every other fact masked."""
+    if isinstance(p, str):
+        return re.sub(r'[0-9۰-۹]{4,}', lambda m: mask(m.group(0)), p)
+    out = {}
+    for k, v in (p or {}).items():
+        if k in ('name', 'display_name', 'name_variants', 'may_share'):
+            out[k] = v
+        elif isinstance(v, dict):
+            out[k] = {kk: mask(vv) for kk, vv in v.items()}
+        elif v not in (None, ''):
+            out[k] = re.sub(r'[0-9۰-۹]{4,}', lambda m: mask(m.group(0)), v) if k in ('about', 'other') and isinstance(v, str) else mask(v)
+    return out
+
+
+def default_class_name(url):
+    """'https://vc.sharif.edu/ch/andisheh1' -> 'vc.sharif.edu andisheh1' (used until the page title is known)."""
+    u = urllib.parse.urlparse(url or '')
+    last = [x for x in u.path.split('/') if x][-1:] or ['']
+    return (u.hostname or '') + (' ' + last[0] if last[0] else '') or 'class'
+
+
+def grams(text):
+    """Character trigrams of the text without punctuation: robust to the transcriber spelling a name differently."""
+    t = re.sub(r'[\W_]+', ' ', (text or '').lower()).strip()
+    return {t[i:i + 3] for i in range(len(t) - 2)}
+
+
+def contained(a, b):
+    """Share of trigram set a that is also in b, 0-1. Nothing (a empty) is fully contained: hearing nothing is not news."""
+    if not a:
+        return 1.0
+    return len(a & b) / len(a) if b else 0.0
+
+
 def my_names(cfg):
     """Every name the student appears under in the room (display_name, class.my_name, name_variants)."""
     p = cfg.get('profile') or {}
@@ -57,26 +107,35 @@ def my_names(cfg):
 
 
 class Agent:
-    def __init__(self, cfg):
+    def __init__(self, cfg, session_id=None):
         self.cfg = cfg
         c = cfg['class']
         lg = cfg.get('log') or {}
         self.end = parse_until(c.get('until'))
-        self.ev = EventLog(lg.get('dir', 'logs'), c.get('name') or c.get('platform') or 'class')
+        self.class_name = c.get('name') or ''
+        self.ev = EventLog(lg.get('dir', 'logs'), self.class_name or default_class_name(c.get('url')) or c.get('platform') or 'class', session_id)
         self.log = lambda msg, quiet=False: self.ev.emit('note', msg, quiet=quiet, text=msg)
         self.names = my_names(cfg)
         self.me = self.names[0] if self.names else None
         c['_join_name'] = self.me
-        self.browser = Browser(c, lambda m: self.ev.emit('note', m, text=m))
-        self.llm = LLM(cfg['llm'], lambda m: self.ev.emit('error', 'ERROR ' + m, where='model', message=m))
+        self.browser = None
+        self.join_state = None; self.reached_room = False; self.ended_by = None
+        self.llm = LLM(cfg['llm'], lambda m: self.ev.emit('error', 'ERROR ' + m, where='model', message=m),
+                       note=lambda m: self.ev.emit('note', 'retry: ' + m, quiet=True, text='retry: ' + m))
         self.notify = Notifier(cfg.get('notify'), lambda m: None, lambda m: self.ev.emit('error', 'ERROR ' + m, where='notify', message=m))
         a = cfg.get('agent') or {}
         self.thr = a.get('threshold', 0.3); self.cool = self.cool_base = a.get('cooldown_s', 8); self.cool_max = a.get('max_cooldown_s', 60); self.min_level = a.get('min_audio_level', 0.002)
+        self.calm_s = a.get('calm_s', 20)               # quiet this long (both scores under the threshold) = the moment passed
+        self.repeat_s = a.get('repeat_window_s', 180)   # a cue that sounds like one already handled within this window...
+        self.repeat_sim = a.get('repeat_similarity', 0.7)   # ...(share of what is heard now that was heard then) is not asked again
         self.perms = cfg.get('permissions') or {}
         self.lang = c.get('language', 'the class language')
         self.transcript_mode = lg.get('transcript', 'all')   # all | wakes | off
         self.snaps = collections.deque(); self.wins = collections.deque(maxlen=4)
         self.done, self.last, self.last_wake = [], {}, 0
+        self.below_since = None
+        self.handled = collections.deque(maxlen=12)   # past wakes: {t, grams, changes, asks, nothing, named}
+        self.told = []                                # (time, on-screen text, message trigrams) of notify_student calls
         self.pool = cf.ThreadPoolExecutor(4); self.tpool = cf.ThreadPoolExecutor(2)
         self.heard = {}               # chunk start ms -> transcript (shared by the live transcript and wakes)
         self.n = collections.Counter()
@@ -100,6 +159,35 @@ class Agent:
             out.append(t)
         return out + BUILTIN
 
+    # ---- join state (caa join / status read these) ----
+    def set_state(self, state, **kw):
+        if state == self.join_state and not kw:
+            return
+        self.join_state = state
+        if state == 'in_room':
+            self.reached_room = True
+        plat = (self.browser.platform or {}).get('name') if self.browser else None
+        self.ev.emit('join', 'JOIN %s%s' % (state, (' ' + kw['detail']) if kw.get('detail') else ''), state=state, platform=plat,
+                     class_name=self.class_name or None, **kw)
+        if state == 'needs_sign_in' and not self.n['told_sign_in']:
+            self.n['told_sign_in'] += 1
+            c = self.cfg['class']
+            how = ('the agent\'s browser is headless, so: caa setup --headless false, join again and sign in once in the window '
+                   '(or use your own browser: caa setup --browser attach)') if c.get('headless') and (c.get('browser') or 'launch') != 'attach' \
+                else 'sign in once in the class tab the agent opened; it keeps waiting and enters after that'
+            self.send('Class needs you', 'This class has no guest entry and asks for a sign-in: ' + how, 'you')
+
+    def send(self, title, body, about):
+        """Send a notification and log it as a `notify` event (only when a channel is set up, except notify_student)."""
+        if not self.notify.ok and about != 'you':
+            return False
+        ok = self.notify.send(title, body)
+        if ok:
+            self.n['notified'] += 1
+        self.ev.emit('notify', 'NOTIFY %s: %s' % (title, body[:160]), title=title, body=body, about=about, delivered=bool(ok),
+                     summary=('told you: ' + body) if about == 'you' else '%s notification' % about)
+        return ok
+
     # ---- transcripts ----
     def transcribe(self, chunk):
         k = chunk['t']
@@ -114,59 +202,101 @@ class Agent:
 
     def run(self):
         c = self.cfg['class']
-        prof = self.cfg.get('profile')
-        self.ev.emit('session_start', 'START %s until %s' % (c.get('name') or c.get('platform', 'class'), time.strftime('%H:%M', time.localtime(self.end)) if self.end else 'the tab closes'),
-                     class_={k: v for k, v in c.items() if k != 'cdp_url'}, me=self.me, profile=prof if isinstance(prof, str) else {k: v for k, v in (prof or {}).items()},
+        self.ev.emit('session_start', 'START %s until %s' % (self.class_name or c.get('url') or c.get('platform', 'class'), time.strftime('%H:%M', time.localtime(self.end)) if self.end else 'the tab closes'),
+                     class_={k: v for k, v in c.items() if k not in ('cdp_url', '_join_name')}, me=self.me, profile=masked_profile(self.cfg.get('profile')),
                      permissions=self.perms, models={k: (v if isinstance(v, str) else v.get('model')) for k, v in (self.cfg['llm'].get('models') or {}).items()},
                      threshold=self.thr, until=self.end, log_dir=self.ev.dir)
-        r = self.browser.open()
+        try:
+            self._run()
+        except KeyboardInterrupt:
+            self.ended_by = self.ended_by or 'user'
+            self.ev.emit('note', 'stopped by the user', text='stopped by the user')
+        except Exception as e:
+            self.ended_by = 'error'
+            first = str(e).strip().split('\n')[0][:300]
+            self.ev.emit('error', 'ERROR %r' % e, where='run', message='%s: %s' % (type(e).__name__, first), trace=traceback.format_exc()[-1500:])
+            self.set_state('error', error='%s: %s' % (type(e).__name__, first),
+                           fix='check that the link opens in a browser on this machine (caa doctor --url <link>); details: caa events --kinds error'
+                           if 'goto' in first or 'net::' in first else 'caa doctor shows the browser check' if 'browser' in first.lower()
+                           else 'caa events --kinds error shows the traceback')
+        try:
+            self.finish()
+        except BaseException as e:
+            self.ev.emit('error', 'ERROR in finish %r' % e, where='finish', message=repr(e))
+
+    def _run(self):
+        c = self.cfg['class']
+        self.set_state('opening')
+        self.browser = Browser(c, lambda m: self.ev.emit('note', m, text=m), on_state=self.set_state)
+        r = opened = self.browser.open()
+        pname = (self.browser.platform or {}).get('name') or ''
+        t = self.browser.title
+        if not self.class_name and t and not (pname and t.strip().lower() == pname.lower()) and not t.startswith(('http://', 'https://')):
+            self.class_name = t[:80]
         self.ev.emit('note', 'class tab: ' + r, text='class tab: ' + r, platform=(self.browser.platform or {}).get('name'), browser=self.browser.mode)
         if not self.browser.platform:
-            self.finish(); return
+            self.ended_by = 'no_adapter'
+            self.set_state('error', error=r, fix='caa adapter new <platform> (SETUP.md step 6), or join with --adapter <name or path>')
+            return
+        if r.endswith('timeout'):
+            self.ended_by = 'join_timeout'
+            mins = c.get('join_timeout_min', 30)
+            self.set_state('error', error='gave up entering the room after %s min (the host did not open it or let guests in)' % mins,
+                           fix='check the link and that the class has started, then join again (class.join_timeout_min sets the wait)')
+            self.send('Class needs you', 'I could not get into the class in %s min: the host did not open the room or let me in. '
+                      'Join yourself, or ask me to try again.' % mins, 'you')
+            return
         missing = 0
-        try:
-            while not self.end or time.time() < self.end:
-                try:
-                    d = self.browser.tick()
-                    if d is None:
-                        missing += 1
-                        if self.browser.url and missing in (3, 15):
-                            r = self.browser.open(); self.ev.emit('note', 'reopened class tab: ' + r, text='reopened class tab: ' + r)
-                        if missing > 30:
-                            self.ev.emit('note', 'class tab gone', text='class tab gone'); break
-                        time.sleep(2); continue
-                    missing = 0
-                    if not d['rec'] or not d['adapter']:
-                        r = self.browser.inject(); self.ev.emit('note', 'inject: ' + r, text='inject: ' + r)
-                        self.adapter_actions = self.browser.actions(); time.sleep(2); continue
-                    if not self.adapter_actions:
-                        self.adapter_actions = self.browser.actions()
-                    new = d.get('c') or []
-                    if not new:
-                        time.sleep(1); continue
-                    self.step(d, new)
-                except KeyboardInterrupt:
-                    raise
-                except Exception as e:
-                    self.ev.emit('error', 'ERROR %r' % e, where='loop', message=repr(e)); time.sleep(3)
-        except KeyboardInterrupt:
-            self.ev.emit('note', 'stopped by the user', text='stopped by the user')
-        self.finish()
+        while not self.end or time.time() < self.end:
+            try:
+                d = self.browser.tick()
+                if d is None:
+                    missing += 1
+                    if self.browser.url and missing in (3, 15):
+                        r = self.browser.open(); self.ev.emit('note', 'reopened class tab: ' + r, text='reopened class tab: ' + r)
+                    if missing > 30:
+                        self.ended_by = 'tab_closed'
+                        self.ev.emit('note', 'class tab gone', text='class tab gone'); break
+                    time.sleep(2); continue
+                missing = 0
+                if not d['rec'] or not d['adapter']:
+                    r = self.browser.inject(); self.ev.emit('note', 'inject: ' + r, text='inject: ' + r)
+                    if 'audio tap missing' in r and not self.n['told_no_audio']:
+                        self.n['told_no_audio'] += 1
+                        msg = 'no class audio: the class tab was open before the agent started and was not reloaded; reload it once'
+                        self.ev.emit('error', 'ERROR ' + msg, where='audio', message=msg)
+                        self.send('Class needs you', 'I cannot hear the class: reload the class tab once (it was open before I started). '
+                                  'Until then I only follow the chat and the participant list.', 'you')
+                    self.adapter_actions = self.browser.actions(); time.sleep(2); continue
+                if not self.adapter_actions:
+                    self.adapter_actions = self.browser.actions()
+                if self.join_state != 'in_room':
+                    self.set_state('in_room', detail=opened)
+                new = d.get('c') or []
+                if not new:
+                    time.sleep(1); continue
+                self.step(d, new)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                self.ev.emit('error', 'ERROR %r' % e, where='loop', message=repr(e)); time.sleep(3)
+        else:
+            self.ended_by = 'until'
 
     def is_me(self, name, me):
-        n = (name or '').strip().lower()
-        return bool(n) and (n == (me or '').strip().lower() or n in ('you', 'me', 'شما', 'من') or n in (x.lower() for x in self.names))
+        n = bare(name).lower()
+        return bool(n) and (n == bare(me).lower() or n in ('you', 'me', 'شما', 'من') or n in (bare(x).lower() for x in self.names))
 
     def resolve_me(self, st, ppl):
         """The student's name in this room: the adapter's 'me', else a configured name found in the list, else a
         participant the platform marks as 'You'. Logged once; an error if never found (statuses and dedupe need it)."""
         names = [p.get('name', '') for p in ppl]
-        me = st.get('me')
+        me = bare(st.get('me'))
         if not me:
-            low = {n.lower(): n for n in names}
-            me = next((low[x.lower()] for x in self.names if x.lower() in low), None)
+            low = {bare(n).lower(): n for n in names}
+            me = next((low[bare(x).lower()] for x in self.names if bare(x).lower() in low), None)
         if not me:
-            me = next((n for n in names if re.search(r'\((you|me|شما|من)\)\s*$', n, re.I)), None)
+            me = next((n for n in names if YOU.search(n)), None)
         if me and not self.me_seen:
             self.me_seen = True; self.me = me
             self.ev.emit('note', 'I am "%s" in this room' % me, text='identified the student as ' + me, me=me)
@@ -239,67 +369,172 @@ class Agent:
         self.ev.emit('check', 'check audio %.2f room %.2f%s' % (pa, pr, '' if loud else ' (silent)'), quiet=True,
                      audio=round(pa, 3), room=round(pr, 3), silent=not loud, level=max([c.get('level', 0) for c in new] or [0]),
                      cost_usd=round(self.llm.cost, 5), participants=len(ppl))
-        if max(pa, pr) < self.thr:
-            self.cool = self.cool_base          # the moment passed: back to normal sensitivity
+        score, by = max(pa, pr), ('audio' if pa >= pr else 'room')
+        if score < self.thr:
+            self.below_since = self.below_since or now
+            if now - self.below_since >= self.calm_s:
+                self.cool = self.cool_base      # quiet for a while: the moment passed, back to normal sensitivity
         elif now - self.last_wake >= self.cool:
+            self.below_since = None
             self.last_wake = now
-            acted = self.wake(S, tl, me, chat, max(pa, pr), 'audio' if pa >= pr else 'room')
-            # same moment still going (teacher repeating the name): wait longer before asking the decider again
-            self.cool = min(self.cool_max, max(self.cool * 2, 30 if acted else self.cool * 2))
+            acted = self.wake(S, tl, me, chat, score, by)
+            # acted: the same moment usually goes on (teacher repeating the name), wait longer before asking again.
+            # nothing to do: stay at the normal cooldown, so a call that comes right after (the student's own name) is not
+            # missed; a cue that only repeats is skipped as already handled (no decider call).
+            self.cool = min(self.cool_max, max(self.cool * 2, 30)) if acted is True else self.cool_base
+        else:
+            self.below_since = None
+            self.skip('cooldown', score, by, wait_s=round(self.cool - (now - self.last_wake), 1))
+
+    def skip(self, reason, score, by, **kw):
+        """A check reached the threshold but the decider was not asked: logged, so 'handled' and 'missed' differ."""
+        self.n['skips'] += 1; self.n['skip_' + reason] += 1
+        self.ev.emit('skip', 'SKIP %s %.2f (%s)%s' % (reason, score, by, (' same as ' + kw['same_as']) if kw.get('same_as') else ''),
+                     quiet=True, reason=reason, score=round(score, 2), by=by, **kw)
+
+    def name_hit(self, text):
+        """True when one of the student's names is (nearly) in the text, robust to transcription spelling."""
+        g = grams(text)
+        return any(len(n) >= 3 and contained(grams(n), g) >= 0.55 for n in self.names)
+
+    def repeat_of(self, heard, changes, now):
+        """The past wake this one repeats (within repeat_window_s): what was heard now was (mostly) already heard then, and
+        no new chat or status lines. Hearing the student's name when that cue did not have it is never a repeat. The
+        decider is not asked again when it said no_action for that cue, or was asked twice already. Returns (cue, skip)."""
+        g = grams(heard)
+        named = self.name_hit(heard)
+        for cue in reversed(self.handled):
+            if now - cue['t'] > self.repeat_s:
+                continue
+            if named and not cue['named']:
+                continue
+            if contained(g, cue['grams']) >= self.repeat_sim and set(changes) <= cue['changes']:
+                return cue, cue['nothing'] or cue['asks'] >= 2
+        return None, False
 
     def wake(self, S, tl, me, chat, p, by):
-        self.n['wakes'] += 1
         w = list(self.wins)   # windows start every ~4 s and last 8 s: take the newest and the one 8 s before it (no overlap)
         clips = [x for x in ([w[-3]] if len(w) >= 3 else []) + w[-1:] if x.get('level', 1) >= self.min_level]
         heard = ' '.join(x for x in self.pool.map(self.transcribe, clips) if x)
+        now = time.time()
+        changes = [re.sub(r'^-\d+s:', '', l) for l in tl.split('\n') if re.match(r'^-\d+s:', l)]
+        cue, skip = self.repeat_of(heard, changes, now)
+        if skip:
+            self.skip('already_handled', p, by, heard=heard, same_as=time.strftime('%H:%M:%S', time.localtime(cue['t'])))
+            return None
+        if cue:
+            cue['asks'] += 1; cue['grams'] |= grams(heard); cue['changes'] |= set(changes); cue['named'] = cue['named'] or self.name_hit(heard)
+        else:
+            cue = {'t': now, 'grams': grams(heard), 'changes': set(changes), 'asks': 1, 'nothing': False, 'named': self.name_hit(heard)}
+            self.handled.append(cue)
+        self.n['wakes'] += 1
         ctx = dict(S)
-        ctx.update(student_profile=self.cfg.get('profile'), my_name_in_room=me, heard_last_seconds=heard, listener_score=round(p, 2),
+        ctx.update(student_profile=self.cfg.get('profile'), my_name_in_room=me, heard_last_seconds=heard,
+                   my_name_heard=cue['named'] and self.name_hit(heard), listener_score=round(p, 2),
                    room_timeline=tl, time=time.strftime('%H:%M:%S'))
-        self.ev.emit('wake', 'WAKE %.2f (%s) | heard: %s' % (p, by, heard[-200:]), score=round(p, 2), by=by, heard=heard, timeline=tl)
+        self.ev.emit('wake', 'WAKE %.2f (%s) | heard: %s' % (p, by, heard[-200:]), score=round(p, 2), by=by, heard=heard,
+                     name_heard=bool(ctx['my_name_heard']), timeline=tl)
         calls = self.llm.decide(prompts.decider(self.cfg), ctx, self.tools())
         self.ev.emit('decision', 'DECIDED %s' % calls, calls=[{'tool': n, 'args': a} for n, a in calls],
                      reason=next((a.get('reason') for n, a in calls if n == 'no_action' and isinstance(a, dict)), None))
+        cue['nothing'] = all(n == 'no_action' for n, _ in calls)
         acted = False
         for name, args in calls:
-            acted = self.execute(name, args if isinstance(args, dict) else {}, me, chat, heard) or acted
+            acted = self.execute(name, args if isinstance(args, dict) else {}, me, chat, heard, S.get('on_screen') or '') or acted
         return acted
 
-    def execute(self, name, args, me, chat, heard):
+    @staticmethod
+    def outcome(r):
+        """An adapter result -> ('done' | 'noop' | 'failed', text). Adapters return a short string, {keyboard: ...}
+        (typed by the runner: 'typed'), {noop: '...'} or {ok: false, error: '...'} (adapters/INTERFACE.md)."""
+        if isinstance(r, dict):
+            if r.get('ok') is False or r.get('error'):
+                return 'failed', str(r.get('error') or r.get('result') or 'failed')
+            if r.get('noop'):
+                return 'noop', str(r['noop'])
+            return 'done', json.dumps(r, ensure_ascii=False)[:200]
+        t = '' if r is None else str(r)
+        low = t.strip().lower()
+        if low.startswith(('already', 'no status to clear', 'nothing to')):
+            return 'noop', t
+        if not low or re.search(r'not found|no such|unknown|no open|is closed|paused|several|cannot|can\'t|failed|error|invalid|missing|empty', low):
+            return 'failed', t or 'no result'
+        return 'done', t
+
+    def execute(self, name, args, me, chat, heard, on_screen=''):
         hm = time.strftime('%H:%M')
         if name == 'no_action':
             return False
         if name == 'notify_student':
-            body = (args.get('message') or '')[:400]
-            self.notify.send('Class needs you', body); self.done.append(hm + ' told the student')
-            self.ev.emit('notify', 'NOTIFY ' + body, title='Class needs you', body=body, summary='told you: ' + body, delivered=self.notify.ok); return True
-        if name not in {a['name'] for a in self.adapter_actions}:
+            body = (args.get('message') or '').strip()[:400]
+            if not body:
+                self.ev.emit('error', where='decider', message='notify_student without a message'); return False
+            # one notification per thing on screen (an open poll): the same poll still open a minute later is not news
+            g = grams(body)
+            for t0, scr, g0 in self.told:
+                if on_screen and scr == on_screen and contained(g, g0) >= 0.5:
+                    self.ev.emit('note', 'skipped notify (already told about this, still on screen)', quiet=True,
+                                 text='skipped notify: already told the student at %s about what is still on screen' % time.strftime('%H:%M:%S', time.localtime(t0)))
+                    return True
+            self.told.append((time.time(), on_screen, g))
+            self.send('Class needs you', body, 'you'); self.done.append(hm + ' told the student: ' + body[:70]); return True
+        spec = next((a for a in self.adapter_actions if a['name'] == name), None)
+        if not spec:
             self.ev.emit('error', where='decider', message='unknown action ' + name); return False
+        missing = [k for k in spec.get('required') or [] if args.get(k) is None or (isinstance(args.get(k), str) and not args[k].strip())]
+        txt = (args.get('text') or '').strip() if isinstance(args.get('text'), str) else ''
+        desc = name + (' "%s"' % txt if txt else (' ' + json.dumps(args, ensure_ascii=False) if args else ''))
+        if missing:
+            self.ev.emit('action', 'ACT %s -> failed: missing %s' % (desc, ', '.join(missing)), action=name, args=args, outcome='failed',
+                         result='missing or empty: ' + ', '.join(missing), summary='failed: ' + desc, heard=heard)
+            self.n['actions_failed'] += 1
+            return False
         key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
         if time.time() - self.last.get(key, 0) < 90:
             self.ev.emit('note', quiet=True, text='skipped repeat of ' + key); return True
-        txt = (args.get('text') or '').strip()
         if txt and any(self.is_me(a, me) and b.strip() == txt for a, b in chat):
             self.ev.emit('note', quiet=True, text='skipped, already in chat: ' + txt); return True
         self.last[key] = time.time()
-        desc = name + (' "%s"' % txt if txt else (' ' + json.dumps(args, ensure_ascii=False) if args else ''))
         p = self.perm(name)
         if p == 'off':
             return False
         if p != 'auto':
             body = 'I would %s. Heard: "%s"' % (desc, heard[-160:])
-            self.notify.send('Class: you may want to act', body); self.done.append(hm + ' suggested ' + desc)
-            self.ev.emit('suggestion', 'SUGGEST ' + desc, action=name, args=args, summary='suggested ' + desc, heard=heard); return True
-        r = self.browser.act(name, args, {'me': me})
-        self.n['actions'] += 1; self.done.append(hm + ' did ' + desc)
-        self.ev.emit('action', 'ACT %s -> %s' % (desc, r), action=name, args=args, result=r, summary='did ' + desc, heard=heard)
-        self.notify.send('Class agent', 'I did: %s. Heard: "%s"' % (desc, heard[-160:]))
-        return True
+            self.done.append(hm + ' suggested ' + desc)
+            self.ev.emit('suggestion', 'SUGGEST ' + desc, action=name, args=args, summary='suggested ' + desc, heard=heard)
+            self.send('Class: you may want to act', body, 'suggestion'); return True
+        try:
+            r = self.browser.act(name, args, {'me': me})
+        except Exception as e:
+            r = {'ok': False, 'error': '%s: %s' % (type(e).__name__, str(e).split(chr(10))[0][:200])}
+        oc, text = self.outcome(r)
+        if oc == 'done':
+            self.n['actions'] += 1; self.done.append(hm + ' did ' + desc); summary = 'did ' + desc
+        elif oc == 'noop':
+            self.n['actions_noop'] += 1; self.done.append(hm + ' %s: %s' % (name, text)); summary = 'no-op: %s (%s)' % (desc, text)
+        else:
+            self.n['actions_failed'] += 1; self.done.append(hm + ' tried %s, failed: %s' % (desc, text)); summary = 'failed: %s (%s)' % (desc, text)
+        self.ev.emit('action', 'ACT %s -> %s (%s)' % (desc, text, oc), action=name, args=args, result=r, outcome=oc, summary=summary, heard=heard)
+        if oc == 'done':
+            self.send('Class agent', 'I did: %s. Heard: "%s"' % (desc, heard[-160:]), 'action')
+        elif oc == 'failed':
+            self.send('Class agent', 'I tried to %s but it failed: %s. Heard: "%s"' % (desc, text, heard[-160:]), 'action')
+        return oc != 'failed'
 
     def finish(self):
+        ended_at = time.time()
         self.tpool.shutdown(wait=True)
-        rep = report.build(self.ev, self.llm, self.cfg, self.lang, self.me)
-        self.ev.emit('session_end', 'END %d checks, %d wakes, %d actions, cost $%.4f. Report: %s/report.md' % (rep['checks'], rep['wakes'], rep['actions'], rep['cost_usd'], self.ev.dir),
-                     **{k: rep[k] for k in ('minutes', 'checks', 'wakes', 'actions', 'suggestions', 'notifications', 'cost_usd', 'cost_by_role_usd', 'model_calls')})
-        if (self.cfg.get('notify') or {}).get('report', True):
-            self.notify.send('Class report', (rep.get('summary') or '')[:900] + '\nCost $%.4f' % rep['cost_usd'])
-        self.browser.stop()
+        if self.browser:
+            try:
+                self.browser.stop()   # launch: closes the browser it started; attach: closes only the tab it opened
+            except Exception as e:
+                self.ev.emit('error', 'ERROR closing the browser %r' % e, where='browser', message=repr(e))
+        rep = report.build(self.ev, self.llm, self.cfg, self.lang, self.me, class_name=self.class_name or default_class_name(self.cfg['class'].get('url')) or None,
+                           joined=self.reached_room, ended_by=self.ended_by or 'user', ended_at=ended_at)
+        # the report goes to the phone only for a class that really ran (it was in the room and listened)
+        if (self.cfg.get('notify') or {}).get('report', True) and self.reached_room and rep['checks'] > 0:
+            self.send('Class report', (rep.get('summary') or 'No summary.')[:900] + '\nCost $%.4f' % rep['cost_usd'], 'report')
+        ended_by = self.ended_by or 'user'
+        self.ev.emit('session_end', 'END (%s) %d checks, %d wakes, %d actions, cost $%.4f. Report: %s/report.md' % (ended_by, rep['checks'], rep['wakes'], rep['actions'], rep['cost_usd'], self.ev.dir),
+                     ended_by=ended_by, joined=self.reached_room, ended=rep['ended'], notifications=self.n['notified'],
+                     **{k: rep[k] for k in ('minutes', 'checks', 'wakes', 'skips', 'actions', 'actions_noop', 'actions_failed', 'suggestions', 'cost_usd', 'cost_by_role_usd', 'model_calls')})

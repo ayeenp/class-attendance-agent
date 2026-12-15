@@ -24,6 +24,7 @@ window.__caAdapter = {
       description: 'Type a message in the public class chat as me.',
       params: { text: { type: 'string' } }, required: ['text'],
       run({ text }) {
+        if (!String(text || '').trim()) return { ok: false, error: 'empty text' };
         const b = [...document.querySelectorAll('div.input.box[contenteditable=true]')].filter(e => e.offsetParent).pop();
         if (!b) return 'chat box not found';
         b.focus();

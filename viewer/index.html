@@ -7,7 +7,7 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
 header{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:12px 20px}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-h1{font-size:15px;margin:0;font-weight:600}select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 8px}
+h1{font-size:15px;margin:0;font-weight:600}select{max-width:100%;min-width:0;text-overflow:ellipsis;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 8px}
 .stat{color:var(--mute);font-size:12.5px}.stat b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
 .live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--act)}.live:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--act);animation:p 1.6s infinite}@keyframes p{50%{opacity:.3}}
 .chips{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}.chip{border:1px solid var(--line);background:var(--card);color:var(--mute);border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer}.chip.on{color:var(--fg);background:var(--chip)}
@@ -23,8 +23,12 @@ main{max-width:980px;margin:0 auto;padding:8px 20px 80px}
 .box{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 12px}
 .action .box{border-color:color-mix(in srgb,var(--act) 45%,var(--line))}.suggestion .box,.notify .box{border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
 .tag{font-size:11px;letter-spacing:.02em;text-transform:uppercase;color:var(--mute);margin-right:6px}
-[dir=auto]{unicode-bidi:plaintext}
-#report{margin:16px 0;white-space:pre-wrap}.empty{color:var(--mute);padding:40px 0;text-align:center}
+[dir=auto]{unicode-bidi:plaintext}bdi{unicode-bidi:isolate}
+#report{margin:16px 0}.empty{color:var(--mute);padding:40px 0;text-align:center}
+.md h2{font-size:15px;margin:14px 0 4px}.md h3{font-size:14px;margin:12px 0 4px}.md h1{font-size:16px;margin:4px 0 8px}.md p{margin:6px 0}
+.md ul{margin:4px 0;padding-inline-start:20px}.md li{margin:2px 0}.md table{border-collapse:collapse;margin:6px 0;font-size:13px}
+.md td,.md th{border:1px solid var(--line);padding:3px 10px;text-align:start}.md th{background:var(--chip);font-weight:600}.md td.n{text-align:end;font-variant-numeric:tabular-nums}
+.md code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--chip);padding:0 4px;border-radius:4px}
 </style></head><body>
 <header>
  <div class="row"><h1>Class Attendance Agent</h1><select id="sess"></select><span id="live"></span><span class="stat" id="stats"></span></div>
@@ -33,28 +37,56 @@ main{max-width:980px;margin:0 auto;padding:8px 20px 80px}
 </header>
 <main><div id="report"></div><div id="list"></div></main>
 <script>
-const KINDS={speech:'Speech',chat:'Chat',room:'Room',agent:'Agent',errors:'Errors'};
-const GROUP={speech:'speech',chat:'chat',status:'room',presence:'room',screen:'room',wake:'agent',decision:'agent',action:'agent',suggestion:'agent',notify:'agent',session_start:'agent',session_end:'agent',error:'errors'};
+const KINDS={speech:'Speech',chat:'Chat',room:'Room',agent:'Agent',skips:'Skipped',errors:'Errors'};
+const GROUP={speech:'speech',chat:'chat',status:'room',presence:'room',screen:'room',join:'agent',wake:'agent',skip:'skips',decision:'agent',action:'agent',suggestion:'agent',notify:'agent',session_start:'agent',session_end:'agent',error:'errors'};
 let on=new Set(['speech','chat','room','agent','errors']),sid=null,after=0,evs=[],checks=[],start=null,timer=null;
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Mixed Persian/English text: the line takes the direction of its first letter (like dir=auto), and every run of words in
+// the other script is isolated in its own <bdi>, so quotes, periods and colons stay where they belong.
+const RTL=/[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}]/u,LTR=/[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+function dirOf(t){for(const ch of String(t??'')){if(RTL.test(ch))return 'rtl';if(LTR.test(ch))return 'ltr'}return 'ltr'}
+const pl=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
+function bidiHtml(t,dir){const toks=String(t??'').match(/[\p{L}\p{M}\p{N}_'’-]+|\s+|[^\p{L}\p{M}\p{N}\s]+/gu)||[];
+ const minor=dir==='rtl'?LTR:RTL,major=dir==='rtl'?RTL:LTR,cls=toks.map(x=>major.test(x)?'M':minor.test(x)?'m':'n');
+ let out='',i=0;while(i<toks.length){if(cls[i]!=='m'){out+=esc(toks[i]);i++;continue}
+  let j=i,last=i;while(j<toks.length&&cls[j]!=='M'){if(cls[j]==='m')last=j;j++}
+  out+=`<bdi dir="${dir==='rtl'?'ltr':'rtl'}">${esc(toks.slice(i,last+1).join(''))}</bdi>`;i=last+1}
+ return out}
+function bidi(t){const d=dirOf(t);return `<span dir="${d}">${bidiHtml(t,d)}</span>`}
+function mdInline(t,dir){return String(t).split(/(\*\*[^*]+\*\*|`[^`]+`)/).map(seg=>seg.startsWith('**')&&seg.endsWith('**')&&seg.length>4?`<b>${bidiHtml(seg.slice(2,-2),dir)}</b>`:seg.startsWith('`')&&seg.endsWith('`')&&seg.length>2?`<code>${esc(seg.slice(1,-1))}</code>`:bidiHtml(seg,dir)).join('')}
+function md(src){const L=String(src??'').split('\n'),o=[];let i=0;
+ const blk=(tag,t,extra='')=>{const d=dirOf(t);return `<${tag} dir="${d}"${extra}>${mdInline(t,d)}</${tag}>`};
+ while(i<L.length){const l=L[i];
+  if(/^\s*$/.test(l)){i++;continue}
+  let m=l.match(/^(#{1,3})\s+(.*)$/);if(m){o.push(blk('h'+m[1].length,m[2]));i++;continue}
+  if(/^\s*[-*]\s+/.test(l)){const items=[];while(i<L.length&&/^\s*[-*]\s+/.test(L[i])){items.push(L[i].replace(/^\s*[-*]\s+/,''));i++}
+   const d=dirOf(items.join(' '));o.push(`<ul dir="${d}">`+items.map(t=>blk('li',t)).join('')+'</ul>');continue}
+  if(/^\s*\|/.test(l)){const rows=[];while(i<L.length&&/^\s*\|/.test(L[i])){rows.push(L[i]);i++}
+   const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|').map(x=>x.trim());const body=rows.filter(r=>!/^\s*\|[\s|:-]+\|\s*$/.test(r));
+   o.push('<table>'+body.map((r,k)=>'<tr>'+cells(r).map(c=>k===0?`<th>${mdInline(c,dirOf(c))}</th>`:`<td class="${/^[\d.$,%\s-]+$/.test(c)?'n':''}" dir="${dirOf(c)}">${mdInline(c,dirOf(c))}</td>`).join('')+'</tr>').join('')+'</table>');continue}
+  const para=[];while(i<L.length&&!/^\s*$/.test(L[i])&&!/^(#{1,3}\s|\s*[-*]\s|\s*\|)/.test(L[i])){para.push(L[i]);i++}
+  o.push(blk('p',para.join(' ')))}
+ return o.join('')}
 function chips(){$('#chips').innerHTML=Object.entries(KINDS).map(([k,v])=>`<span class="chip ${on.has(k)?'on':''}" data-k="${k}">${v}</span>`).join('');
  document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{const k=c.dataset.k;on.has(k)?on.delete(k):on.add(k);chips();draw()})}
 function line(e){
  const g=GROUP[e.kind];if(!g||!on.has(g))return '';
  let b='';
- if(e.kind==='speech')b=`<span dir="auto">${esc(e.text)}</span>`;
- else if(e.kind==='chat')b=`<span class="who ${e.mine?'mine':''}" dir="auto">${esc(e.from)}</span>: <span dir="auto">${esc(e.text)}</span>`;
- else if(e.kind==='status')b=`<span class="sub"><span dir="auto">${esc(e.name)}</span> ${e.change==='on'?'→':'✕'} ${esc(e.status)}</span>`;
- else if(e.kind==='presence')b=`<span class="sub"><span dir="auto">${esc(e.name)}</span> ${esc(e.change)}</span>`;
- else if(e.kind==='screen')b=`<span class="tag">On screen</span><span dir="auto">${esc(e.text)}</span>`;
- else if(e.kind==='wake')b=`<span class="tag">Woke ${Math.round(e.score*100)}% · ${esc(e.by)}</span><span class="sub" dir="auto">${esc(e.heard)}</span>`;
- else if(e.kind==='decision')b=`<span class="tag">Decided</span>${(e.calls||[]).map(c=>esc(c.tool)+(c.tool==='no_action'?'':' '+esc(JSON.stringify(c.args)))).join(', ')}${e.reason?`<div class="sub" dir="auto">${esc(e.reason)}</div>`:''}`;
- else if(e.kind==='action')b=`<div class="box"><span class="tag">Did</span><b dir="auto">${esc(e.summary.replace(/^did /,''))}</b> <span class="sub">${esc(e.result)}</span></div>`;
- else if(e.kind==='suggestion')b=`<div class="box"><span class="tag">Asked you</span><span dir="auto">${esc(e.summary.replace(/^suggested /,'would '))}</span></div>`;
- else if(e.kind==='notify')b=`<div class="box"><span class="tag">Told you</span><span dir="auto">${esc(e.body)}</span></div>`;
- else if(e.kind==='session_start')b=`<span class="tag">Started</span>${esc((e.class_||{}).name||(e.class_||{}).platform||'')} as <span dir="auto">${esc(e.me||'')}</span>`;
- else if(e.kind==='session_end')b=`<span class="tag">Ended</span>${e.checks} checks · ${e.wakes} wakes · ${e.actions} actions · $${(+e.cost_usd).toFixed(4)}`;
+ if(e.kind==='speech')b=bidi(e.text);
+ else if(e.kind==='chat'){const d=dirOf(e.text);b=`<div dir="${d}"><bdi class="who ${e.mine?'mine':''}">${bidiHtml(e.from,dirOf(e.from))}</bdi>: <bdi>${bidiHtml(e.text,d)}</bdi></div>`}
+ else if(e.kind==='status')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${e.change==='on'?'→':'✕'} ${esc(e.status)}</span>`;
+ else if(e.kind==='presence')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${esc(e.change)}</span>`;
+ else if(e.kind==='screen')b=`<span class="tag">On screen</span>${bidi(e.text)}`;
+ else if(e.kind==='join')b=`<span class="tag">${esc({opening:'Opening the class',joining:'Entering',queued:'Waiting for the teacher',needs_sign_in:'Needs your sign-in',in_room:'In the room',error:'Could not join'}[e.state]||e.state)}</span><span class="sub">${esc(e.platform||'')}${e.error?' · '+bidi(e.error):''}</span>`;
+ else if(e.kind==='wake')b=`<span class="tag">Woke ${Math.round(e.score*100)}% · ${esc(e.by)}</span><div class="sub">${bidi(e.heard)}</div>`;
+ else if(e.kind==='skip')b=`<span class="tag">Not asked · ${e.reason==='cooldown'?'waiting after a wake':'same cue as '+esc(e.same_as)} · ${Math.round(e.score*100)}%</span>`;
+ else if(e.kind==='decision')b=`<span class="tag">Decided</span>${(e.calls||[]).map(c=>esc(c.tool)+(c.tool==='no_action'?'':' '+bidi(JSON.stringify(c.args)))).join(', ')}${e.reason?`<div class="sub">${bidi(e.reason)}</div>`:''}`;
+ else if(e.kind==='action'){const oc=e.outcome||'done';b=`<div class="box"><span class="tag">${{done:'Did',noop:'Nothing to do',failed:'Failed'}[oc]||oc}</span><b>${bidi(e.summary.replace(/^(did|no-op:|failed:) /,''))}</b> <span class="sub">${esc(typeof e.result==='string'?e.result:JSON.stringify(e.result))}</span></div>`}
+ else if(e.kind==='suggestion')b=`<div class="box"><span class="tag">Asked you</span>${bidi(e.summary.replace(/^suggested /,'would '))}</div>`;
+ else if(e.kind==='notify'){if(e.about&&e.about!=='you')b=`<span class="tag">Notified</span><span class="sub">${esc(e.title)}${e.delivered?'':' (not delivered)'}</span>`;else b=`<div class="box"><span class="tag">Told you${e.delivered===false?' (not delivered)':''}</span>${bidi(e.body)}</div>`}
+ else if(e.kind==='session_start')b=`<span class="tag">Started</span>${bidi((e.class_||{}).name||(e.class_||{}).url||'')} as <bdi>${esc(e.me||'')}</bdi>`;
+ else if(e.kind==='session_end')b=`<span class="tag">Ended${e.ended_by?' · '+esc(String(e.ended_by).replace('_',' ')):''}</span>${pl(e.checks,'check')} · ${pl(e.wakes,'wake')} · ${pl(e.actions,'action')} · $${(+e.cost_usd).toFixed(4)}`;
  else if(e.kind==='error')b=`<span class="tag">Error</span>${esc(e.where)}: ${esc(e.message)}`;
  const cls=e.kind==='status'||e.kind==='presence'||e.kind==='screen'?'room':e.kind;
  return `<div class="ev ${cls}"><div class="t">${esc(e.time)}</div><div class="k"></div><div class="b">${b}</div></div>`}
@@ -69,14 +101,17 @@ function spark(){const c=$('#spark'),dpr=devicePixelRatio||1,w=c.clientWidth,h=5
  x.fillStyle=cs.getPropertyValue('--act');for(const e of evs)if(e.kind==='action'){x.beginPath();x.arc(X(e.t),6,3,0,7);x.fill()}}
 function stats(){const last=checks.at(-1),end=evs.find(e=>e.kind==='session_end'),n=k=>evs.filter(e=>e.kind===k).length;
  const mins=start?((((end||last||{}).t||start)-start)/60).toFixed(0):0;
- $('#stats').innerHTML=`<b>${mins}</b> min · <b>${checks.length}</b> checks · <b>${n('wake')}</b> wakes · <b>${n('action')}</b> actions · <b>${n('suggestion')+n('notify')}</b> told you · <b>$${(+((end||last||{}).cost_usd||0)).toFixed(4)}</b>`;
+ const told=evs.filter(e=>e.kind==='suggestion'||(e.kind==='notify'&&(e.about||'you')==='you')).length;
+ $('#stats').innerHTML=`<b>${mins}</b> min · <b>${checks.length}</b> checks · <b>${n('wake')}</b> wakes · <b>${n('action')}</b> actions · <b>${told}</b> told you · <b>$${(+((end||last||{}).cost_usd||0)).toFixed(4)}</b>`;
  $('#live').innerHTML=end?'':'<span class="live">live</span>'}
 async function poll(){if(!sid)return;const r=await fetch(`/api/events?id=${encodeURIComponent(sid)}&after=${after}`).then(r=>r.json()).catch(()=>[]);
  if(r.length){for(const e of r){after=Math.max(after,e.seq);if(e.kind==='check')checks.push(e);else evs.push(e);if(e.kind==='session_start')start=e.t}draw();stats()}
- if(evs.some(e=>e.kind==='session_end')&&!$('#report').innerHTML){const rep=await fetch(`/api/report?id=${encodeURIComponent(sid)}`).then(r=>r.json());if(rep['report.md'])$('#report').innerHTML=`<div class="box" dir="auto">${esc(rep['report.md'])}</div>`}}
+ if(evs.some(e=>e.kind==='session_end')&&!$('#report').innerHTML){const rep=await fetch(`/api/report?id=${encodeURIComponent(sid)}`).then(r=>r.json());if(rep['report.md'])$('#report').innerHTML=`<div class="box md">${md(rep['report.md'])}</div>`}}
 async function open_(id){sid=id;after=0;evs=[];checks=[];start=null;$('#report').innerHTML='';$('#list').innerHTML='';history.replaceState(null,'','?id='+encodeURIComponent(id));await poll();clearInterval(timer);timer=setInterval(poll,2000)}
 (async()=>{chips();const s=await fetch('/api/sessions').then(r=>r.json());
- $('#sess').innerHTML=s.map(x=>`<option value="${esc(x.id)}">${esc(x.id.slice(0,17).replace('_',' '))} · ${esc(x.name)}${x.done?'':' (live)'}</option>`).join('')||'<option>No classes logged yet</option>';
- $('#sess').onchange=e=>open_(e.target.value);const want=new URLSearchParams(location.search).get('id');const id=s.find(x=>x.id===want)?want:(s[0]||{}).id;if(id){$('#sess').value=id;open_(id)}else $('#list').innerHTML='<div class="empty">No classes logged yet. Run python -m class_attendance_agent run</div>';
+ const MARK={live:' · live',ended:'',empty:' · never got in',failed:' · failed'};
+ const when=id=>{const m=id.match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})/);return m?`${+m[3]} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m[2]-1]} ${m[4]}:${m[5]}`:id};
+ $('#sess').innerHTML=s.map(x=>`<option value="${esc(x.id)}">${esc(when(x.id))} · ${esc(x.name)}${MARK[x.state]??''}</option>`).join('')||'<option>No classes logged yet</option>';
+ $('#sess').onchange=e=>open_(e.target.value);const want=new URLSearchParams(location.search).get('id');const id=s.find(x=>x.id===want)?want:(s[0]||{}).id;if(id){$('#sess').value=id;open_(id)}else $('#list').innerHTML='<div class="empty">No classes logged yet. Run caa join &lt;class link&gt;</div>';
  addEventListener('resize',spark)})();
 </script></body></html>

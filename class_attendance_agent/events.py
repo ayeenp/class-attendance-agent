@@ -6,14 +6,21 @@
 Readable by the viewer (python -m class_attendance_agent view) and by any agent (plain files)."""
 import os, re, json, time, threading
 
+# every event kind (docs/LOGS.md has the fields of each)
+KINDS = ('session_start', 'join', 'speech', 'chat', 'status', 'presence', 'screen', 'check', 'wake', 'skip', 'decision',
+         'action', 'suggestion', 'notify', 'note', 'error', 'session_end')
+
 
 def slug(s):
     return re.sub(r'[^A-Za-z0-9]+', '-', s or 'class').strip('-').lower()[:40] or 'class'
 
 
 class EventLog:
-    def __init__(self, root, name):
-        self.dir = os.path.join(root, time.strftime('%Y-%m-%d_%H%M%S') + '_' + slug(name))
+    def __init__(self, root, name, session_id=None):
+        """session_id 'YYYYMMDD-HHMMSS' (from caa join) names the folder with the same stamp: <YYYY-MM-DD_HHMMSS>_<class>."""
+        m = re.fullmatch(r'(\d{4})(\d{2})(\d{2})-(\d{6})', session_id or '')
+        stamp = '%s-%s-%s_%s' % m.groups() if m else time.strftime('%Y-%m-%d_%H%M%S')
+        self.dir = os.path.join(root, stamp + '_' + slug(name))
         os.makedirs(self.dir, exist_ok=True)
         self.f = open(os.path.join(self.dir, 'events.jsonl'), 'a', encoding='utf-8', buffering=1)
         self.h = open(os.path.join(self.dir, 'run.log'), 'a', encoding='utf-8', buffering=1)

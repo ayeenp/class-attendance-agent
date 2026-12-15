@@ -2,6 +2,8 @@
 
 An adapter is one JavaScript file that teaches class-attendance-agent one classroom (Skyroom, BigBlueButton, Meet, Zoom web,
 Adobe Connect, a university's own page...). It runs inside the class tab and defines `window.__caAdapter`.
+Built-in adapters live in `adapters/`; your own go in `~/.class-attendance-agent/adapters/` (`caa adapter new <name>`
+writes a template there; a file with a built-in's name replaces it). `caa adapter list` shows both.
 Audio needs no adapter: `js/recorder.js` captures whatever the tab plays.
 
 ```js
@@ -48,10 +50,26 @@ window.__caAdapter = {
 
 Things that matter:
 - **Identity.** Return `me` (the student's own name as shown) when the page marks it (e.g. "(You)"). Otherwise the runner
-  matches `profile.display_name`; `caa adapter test` reports `me_found`. If chat shows the student as "You", that is fine.
+  matches `profile.display_name` literally (case-insensitive; a trailing "(You)"/"(me)" on a participant name is ignored);
+  `caa adapter test` reports `me_found`. Return names without such suffixes when you can. If chat shows the student as
+  "You", that is fine.
+- **Action names the decider knows well.** Any name works (each action is offered as a tool with its description), but
+  these are the conventions the built-in adapters and the permissions use:
+
+  | action | params | does |
+  |---|---|---|
+  | `send_chat` | `{text: string}` | type in the public chat (return `{keyboard: {text, press: 'Enter'}}`) |
+  | `set_hand` | `{up: boolean}` | raise / lower my hand, only if it is not already so |
+  | `react` | `{kind: string}` (enum of the platform's reactions) | set a reaction / status; `clear` removes it |
+  | `answer_poll` | `{option: string}` (number or text), optional `question` | pick an option of the open poll |
+  | `confirm_attendance` | `{}` | press an attendance / "I'm here" button |
+
+  `caa allow` accepts the action names of every installed adapter (built in and yours) plus `default`.
 - **Toggles check their state first.** `set_hand({up})` must do nothing when the hand is already in that state.
 - Actions without parameters: `params: {}`, `required: []`.
-- Header lines `// @match <regex>` (class URLs) and optionally `// @detect <JS expression>` make the platform built in.
+- Header lines `// @match <regex>` (a regex tested against the class URL; any number of them) and optionally
+  `// @detect <JS expression>` (run in the page; true means this platform, used when no @match fits) make
+  `caa join <link>` pick the adapter by itself. Without a matching @match or @detect, pass `--adapter <name>`.
   `// @detect-html <regex>` lets `caa doctor` recognise self-hosted servers from the page's HTML; `// @init <file>` names a
   script (under adapters/) that runs before the page's own scripts, e.g. an audio tap (adobeconnect.js uses both).
 - **Audio the recorder cannot see** (Web Audio, media elements outside the DOM, iframes): add `audioStreams()` returning
@@ -60,7 +78,14 @@ Things that matter:
 
 Rules for writing one:
 - `state()` is read-only and must not throw on a half-loaded page (return empty lists).
-- `run()` returns a short string or `{keyboard: {text, press}}`. It must act only on the user's own controls.
+- `run()` returns a short string, `{keyboard: {text, press}}`, `{noop: '...'}` or `{ok: false, error: '...'}`. The log
+  marks each action `done`, `noop` or `failed`: a string starting with "already" (e.g. "already up", "already
+  answered X") is a no-op; one saying "not found", "no such", "unknown", "no open", "closed", "cannot", "failed",
+  "invalid", "missing" or "empty" is a failure; anything else is done. Empty required parameters never reach `run()`.
+  It must act only on the user's own controls, and must not undo a choice already made (e.g. never change a poll
+  vote: return "already answered X").
 - Never touch microphone, camera or screen sharing.
 - Prefer stable selectors (aria-label, title, data-* attributes) over generated class names.
-- Test with `python -m class_attendance_agent check`: it prints the state and the actions without running any.
+- Test with `caa --json adapter test --url <class link>`: it loads the adapter and the recorder into the page and prints
+  the state, the actions, audio levels, `me_found` and `hints` without clicking or running any action. `ok` is true only
+  when the template line is gone, participants and the student are found, `state()` does not throw and audio is captured.

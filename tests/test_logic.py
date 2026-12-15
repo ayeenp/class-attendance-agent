@@ -1,0 +1,68 @@
+"""Offline checks of the agent's own logic (no browser, no models): adapter result outcomes, skipping a cue already
+handled without ever skipping the student's own name, one notification per thing on screen, end-time parsing.
+Run: python tests/test_logic.py"""
+import os, sys, tempfile, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from class_attendance_agent.agent import Agent, parse_until, ConfigError, grams, masked_profile
+
+ok = True
+def check(name, cond, got=None):
+    global ok
+    ok &= bool(cond); print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else '  got: %r' % (got,)))
+
+cfg = {'profile': {'name': 'سارا کریمی', 'display_name': 'سارا کریمی', 'student_id': '401106060'},
+       'class': {'url': 'http://127.0.0.1/x/', 'language': 'Persian'}, 'permissions': {'default': 'tell', 'send_chat': 'auto'},
+       'llm': {'models': {}}, 'notify': {'urls': []}, 'log': {'dir': tempfile.mkdtemp(prefix='caa-logic-')}}
+a = Agent(cfg)
+sent = []
+a.send = lambda title, body, about: sent.append((about, body)) or True
+
+# adapter results
+O = Agent.outcome
+check('typed is done', O('typed') == ('done', 'typed'))
+check('already up is a no-op', O('already up')[0] == 'noop')
+check('already answered X, not changing it is a no-op', O('already answered حضوری, not changing it')[0] == 'noop')
+check('no such option fails', O('no such option: 7')[0] == 'failed')
+check('{ok:false} fails', O({'ok': False, 'error': 'empty text'}) == ('failed', 'empty text'))
+check('{noop} is a no-op', O({'noop': 'hand already up'})[0] == 'noop')
+check('empty result fails', O(None)[0] == 'failed')
+
+# names heard despite transcription spelling
+check('name heard (misspelled)', a.name_hit('سارا کرمی هستی؟'))
+check('other name not heard', not a.name_hit('علی رضایی، نیما احمدی'))
+
+# repeats: same words, nothing new -> skipped once the decider said no_action
+now = time.time()
+a.handled.append({'t': now - 20, 'grams': grams('آقای رضایی حاضره؟ علی رضایی'), 'changes': set(), 'asks': 1, 'nothing': True, 'named': False})
+cue, skip = a.repeat_of('علی رضایی حاضره؟', [], now)
+check('repeated cue skipped', skip)
+cue, skip = a.repeat_of('علی رضایی حاضره؟', [' chat +3 [3× "حاضر"]'], now)
+check('new chat lines are not a repeat', not skip)
+cue, skip = a.repeat_of('علی رضایی، سارا کریمی هستی؟ لطفاً توی چت بنویسید حاضر', [], now)
+check('the student\'s own name is never skipped as a repeat', not skip)
+
+a.handled.append({'t': now - 10, 'grams': set(), 'changes': {' screen: Poll open'}, 'asks': 1, 'nothing': True, 'named': False})
+cue, skip = a.repeat_of('', [], now)
+check('a silent wake with the same poll still open is skipped', skip)
+
+# one notification per open poll
+poll = 'Poll open: جلسه بعد آنلاین باشد یا حضوری؟ Options: 1) آنلاین 2) حضوری'
+a.execute('notify_student', {'message': 'نظرسنجی باز است: جلسه بعد آنلاین یا حضوری؟ لطفاً خودت رأی بده'}, 'سارا کریمی', [], '', poll)
+a.execute('notify_student', {'message': 'نظرسنجی هنوز باز است: جلسه بعد آنلاین یا حضوری؟ لطفاً رأی بده'}, 'سارا کریمی', [], '', poll)
+check('same poll told once', len(sent) == 1, sent)
+a.execute('notify_student', {'message': 'استاد از شما سوال پرسید'}, 'سارا کریمی', [], '', poll)
+check('something else is still told', len(sent) == 2, sent)
+
+# privacy
+check('student id masked', masked_profile(cfg['profile'])['student_id'] == '*******60')
+
+# end times
+check('90 = 90 minutes', abs(parse_until('90', now=1000) - 6400) < 1)
+for bad in ('0m', 'banana', '0'):
+    try:
+        parse_until(bad); check('%s rejected' % bad, False)
+    except ConfigError:
+        check('%s rejected' % bad, True)
+print('ALL PASS' if ok else 'SOME FAILED')
+sys.exit(0 if ok else 1)

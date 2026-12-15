@@ -3,25 +3,75 @@
   // @detect <JS expression that is true on this platform's pages>   (optional, used when no @match fits)
   // @detect-html <regex>   (optional, tested against the class page's HTML by `caa doctor` when no @match fits)
   // @init <file under adapters/>   (optional, JS that must run before the page's own scripts, e.g. an audio tap)
-Dropping a new adapters/<name>.js with these lines makes it a supported platform; no Python change needed.
-Platforms with a join helper below can also enter the room by themselves (Skyroom)."""
+Dropping a new <name>.js with these lines into adapters/ (built in) or ~/.class-attendance-agent/adapters/ (your own,
+kept out of the git checkout; `caa adapter new` writes there) makes it a supported platform; no Python change needed.
+A user adapter with the same name as a built-in one replaces it.
+Platforms with a join helper below can also enter the room by themselves (Skyroom, Adobe Connect)."""
 import os, re, time
 
-ADAPTERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'adapters')
+ADAPTERS = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'adapters'))
+
+
+def user_dir():
+    return os.path.join(os.path.expanduser('~'), '.class-attendance-agent', 'adapters')
+
+
+class AdapterNotFound(Exception):
+    pass
+
+
+def _info(path, origin='built-in'):
+    head = open(path, encoding='utf-8').read(3000)
+    base = os.path.dirname(path)
+    return {'name': os.path.basename(path)[:-3], 'path': os.path.abspath(path), 'origin': origin,
+            'match': re.findall(r'^//\s*@match\s+(\S+)', head, re.M),
+            'detect': (re.findall(r'^//\s*@detect\s+(.+)$', head, re.M) or [None])[0],
+            'detect_html': (re.findall(r'^//\s*@detect-html\s+(.+)$', head, re.M) or [None])[0],
+            'init': [os.path.abspath(os.path.join(base, x)) for x in re.findall(r'^//\s*@init\s+(\S+)', head, re.M)]}
 
 
 def available():
-    out = []
-    for f in sorted(os.listdir(ADAPTERS)):
-        if not f.endswith('.js'):
+    """Built-in adapters, then the user's own (~/.class-attendance-agent/adapters/); a user file replaces a built-in one
+    of the same name."""
+    found = {}
+    for d, origin in ((ADAPTERS, 'built-in'), (user_dir(), 'yours')):
+        if not os.path.isdir(d):
             continue
-        head = open(os.path.join(ADAPTERS, f), encoding='utf-8').read(3000)
-        out.append({'name': f[:-3], 'path': os.path.abspath(os.path.join(ADAPTERS, f)),
-                    'match': re.findall(r'^//\s*@match\s+(\S+)', head, re.M),
-                    'detect': (re.findall(r'^//\s*@detect\s+(.+)$', head, re.M) or [None])[0],
-                    'detect_html': (re.findall(r'^//\s*@detect-html\s+(.+)$', head, re.M) or [None])[0],
-                    'init': [os.path.abspath(os.path.join(ADAPTERS, x)) for x in re.findall(r'^//\s*@init\s+(\S+)', head, re.M)]})
-    return out
+        for f in sorted(os.listdir(d)):
+            if f.endswith('.js'):
+                try:
+                    found[f[:-3]] = _info(os.path.join(d, f), origin)
+                except OSError:
+                    pass
+    return list(found.values())
+
+
+def action_names(path):
+    """Action names an adapter file defines (the keys of its `actions: {...}` object), read without running it."""
+    try:
+        src = open(path, encoding='utf-8').read()
+    except OSError:
+        return []
+    m = re.search(r'\bactions\s*:\s*\{', src)
+    if not m:
+        return []
+    names, depth = [], 1
+    for line in src[m.end():].split('\n'):
+        km = re.match(r'^(\s*)([A-Za-z_]\w*)\s*:\s*\{', line)
+        if km and depth == 1 and not line.strip().startswith('//'):
+            names.append(km.group(2))
+        depth += line.count('{') - line.count('}')
+        if depth <= 0:
+            break
+    return names
+
+
+def known_actions():
+    """Every action name any installed adapter offers, plus 'default'."""
+    out = []
+    for p in available():
+        out += action_names(p['path'])
+    return sorted(set(out))
 
 
 def init_scripts():
@@ -62,21 +112,28 @@ def by_page(page):
     return None
 
 
+def find(adapter):
+    """A platform name or a path to a .js file -> adapter info, or None."""
+    if not adapter or adapter == 'auto':
+        return None
+    if os.path.isfile(adapter):
+        return _info(adapter, 'path')
+    return next((x for x in available() if x['name'] == adapter), None)
+
+
 def resolve(adapter, url, page=None):
     """adapter: 'auto', a platform name, or a path to a .js file."""
     if adapter and adapter != 'auto':
-        if os.path.exists(adapter):
-            return {'name': os.path.basename(adapter)[:-3], 'path': os.path.abspath(adapter)}
-        p = next((x for x in available() if x['name'] == adapter), None)
+        p = find(adapter)
         if p:
             return p
-        raise SystemExit('Adapter %r not found. Built in: %s' % (adapter, ', '.join(x['name'] for x in available())))
+        raise AdapterNotFound('adapter %r not found. Installed: %s' % (adapter, ', '.join(x['name'] for x in available())))
     return by_url(url) or (by_page(page) if page else None)
 
 
 # ---------- join helpers: enter the room without the student ----------
 
-def join_skyroom(page, name, log, timeout_s=1800):
+def join_skyroom(page, name, log, timeout_s=1800, state=None):
     """Guest entry on Skyroom rooms (vc.<university>/ch/<room>, skyroom.online/ch/...). Waits in the queue until the
     teacher (operator) opens the room, types the guest name when asked. Never enables mic or camera. If the room only
     allows signed-in users, the student signs in once in the opened window; the session is kept in the browser profile."""
@@ -93,6 +150,8 @@ def join_skyroom(page, name, log, timeout_s=1800):
                 user = page.locator('#username')
                 if user.count() and user.first.input_value():
                     say('acct', 'Skyroom: a username is filled in; waiting for you to sign in (or clear it for guest entry)')
+                    if state:
+                        state('needs_sign_in')
                 else:
                     guest.first.click(); say('guest', 'Skyroom: entering as guest')
                 time.sleep(2); continue
@@ -108,6 +167,8 @@ def join_skyroom(page, name, log, timeout_s=1800):
             body = page.inner_text('body')[:400]
             if 'اپراتور' in body or 'operator' in body.lower() or 'صف' in body:
                 say('queue', 'Skyroom: waiting in the queue until the teacher opens the room')
+                if state:
+                    state('queued')
         except Exception as e:
             say('err' + type(e).__name__, 'Skyroom join: %r' % e)
         time.sleep(3)
@@ -126,7 +187,7 @@ AC_BROWSER = re.compile(r'continue in (this )?browser|open in (the )?browser|joi
 AC_NOT = re.compile(r'app|application|download|install|برنامه|نرم ?افزار|دانلود|نصب', re.I)
 
 
-def join_adobeconnect(page, name, log, timeout_s=1800):
+def join_adobeconnect(page, name, log, timeout_s=1800, state=None):
     """Guest entry on Adobe Connect rooms (<account>.adobeconnect.com/<room>, vc.<university>/<room>/). Picks "Enter as a
     Guest", types the name, enters, then chooses the HTML client ("Continue in this browser" / "Open in browser" /
     "ورود با مرورگر", or launcher=false), never the desktop app, and waits while the host has not started the room or
@@ -184,6 +245,8 @@ def join_adobeconnect(page, name, log, timeout_s=1800):
                 if first_visible('#login, #name, input[name=login], #password, #pwd'):
                     say('acct', 'Adobe Connect: this room asks for a registered account (no guest entry). Sign in yourself in '
                                 'the opened window once; the session is kept in the browser profile')
+                    if state:
+                        state('needs_sign_in')
             else:
                 radio = first_visible('#guestEntry')
                 if radio and not radio.is_checked():
@@ -204,6 +267,8 @@ def join_adobeconnect(page, name, log, timeout_s=1800):
                 join.click(); say('entry', 'Adobe Connect: pressed Join on the entry screen'); time.sleep(3); continue
             if AC_LOBBY.search(st['text']):
                 say('lobby', 'Adobe Connect: waiting for the host to start the room or let guests in')
+                if state:
+                    state('queued')
         except Exception as e:
             say('err' + type(e).__name__, 'Adobe Connect join: %r' % e)
         time.sleep(3)
