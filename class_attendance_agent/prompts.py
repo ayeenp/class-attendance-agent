@@ -1,6 +1,8 @@
 """Prompts, built from the user's config."""
 import json
 
+ROOM = 'You watch the chat and participant list of a live online class for a student who is away. Below are the changes in the last ~30 seconds. Lines starting with -Ns are NEW; the "old chat" line is history, ignore it.\nQuestion: are SEVERAL classmates (3 or more) right now giving the same kind of response, which usually means the teacher asked everyone for it, so the student should probably respond too? Examples of YES: several people typing the same word (like "present", "here", "حاضر"), several different people each posting a number of the same kind (student IDs), several people getting the same status (hands up, a reaction), or a prompt on screen asking for a response. NO: no new lines, normal chatter, one or two people.\nReply with one number from 0 to 1: your probability of YES. Nothing else.\n\nChanges:\n%s'
+
 
 def _who(cfg):
     p = cfg.get('profile') or {}
@@ -23,15 +25,8 @@ def listener(cfg, state):
 
 
 def room(cfg, timeline):
-    return ('Below is a timeline of an online class room for %s. Only the lines that start with -Ns (like -4s:) are NEW changes '
-            'from the last ~30 seconds; the "old chat" line is earlier history that was already handled and must be ignored. '
-            'Based ONLY on the new lines: are classmates right now responding to something the teacher asked of everyone, or is '
-            'something on the screen asking the student to respond, so the student should probably respond too? YES: several '
-            'students typing the same word (like "present"), several different students each posting their own student ID or '
-            'another number of the same kind (a wave of IDs counts even though the numbers differ), several participants getting '
-            'the same status (hands up, a reaction), or a popup or prompt on screen asking for a response (attendance check, poll). '
-            'NO: no new lines, ordinary chatter, a few greetings, or just one person.\nAnswer with ONLY a probability between 0 and 1, '
-            'nothing else.\n\nTimeline:\n%s' % (_who(cfg), timeline))
+    """Name-free on purpose: a non-Latin student name in this prompt made some models answer 0 (test round 1)."""
+    return ROOM % timeline
 
 
 def decider(cfg):

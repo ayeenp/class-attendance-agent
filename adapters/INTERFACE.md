@@ -46,6 +46,14 @@ window.__caAdapter = {
 };
 ```
 
+Things that matter:
+- **Identity.** Return `me` (the student's own name as shown) when the page marks it (e.g. "(You)"). Otherwise the runner
+  matches `profile.display_name`; `caa adapter test` reports `me_found`. If chat shows the student as "You", that is fine.
+- **Toggles check their state first.** `set_hand({up})` must do nothing when the hand is already in that state.
+- Actions without parameters: `params: {}`, `required: []`.
+- Header lines `// @match <regex>` (class URLs) and optionally `// @detect <JS expression>` make the platform built in.
+- `notes` is re-checked every ~20 s while non-empty, so an attendance popup open before the run is not missed.
+
 Rules for writing one:
 - `state()` is read-only and must not throw on a half-loaded page (return empty lists).
 - `run()` returns a short string or `{keyboard: {text, press}}`. It must act only on the user's own controls.

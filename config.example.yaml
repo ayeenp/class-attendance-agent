@@ -12,10 +12,11 @@ profile:
 class:
   platform: Skyroom
   language: Persian                 # the class language (also used for transcripts)
-  url_contains: vc.sharif.edu/ch/   # part of the class tab's URL
-  adapter: adapters/skyroom.js
+  url: https://vc.example.edu/ch/my-class   # the class link (or pass it to: caa join <link>)
+  adapter: auto                     # auto = pick by link (caa adapter list), or a name / path to a .js
+  browser: auto                     # auto: attach to cdp_url if it answers, else open its own window; attach; launch
   cdp_url: http://127.0.0.1:9222    # your Chromium-based browser, started with --remote-debugging-port=9222
-  until: "14:30"                    # stop time (HH:MM today) or minutes from now ("90m"); empty = until the tab closes
+  until: "14:30"                    # 14:30, 2:30pm, 90m, 1.5h; empty = until the tab closes
 
 # Per action: auto = do it, tell = only notify you what it would do, off = never. Unlisted actions use default.
 permissions:
@@ -35,7 +36,7 @@ llm:
   models:
     listener: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}     # hears 8 s of audio every ~4 s
     transcriber: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}  # only on wake
-    room: {model: openai/gpt-6-luna, extra: {reasoning: {effort: none}}}              # reads chat/status changes
+    room: {model: qwen/qwen3.7-flash, extra: {reasoning: {effort: none}}}            # reads chat/status changes (~$0.000008/call)
     decider: {model: deepseek/deepseek-v4.1-flash-1214, extra: {reasoning: {effort: low}}}  # picks tools on wake
     decider_fallback: {model: openai/gpt-6-luna, extra: {reasoning: {effort: low}}}
 
@@ -47,7 +48,8 @@ notify:
 
 agent:
   threshold: 0.3        # wake the decider when the listener or room check is at least this sure
-  cooldown_s: 8
+  cooldown_s: 8          # after a wake; doubles while the same moment continues (up to max_cooldown_s)
+  max_cooldown_s: 60
   min_audio_level: 0.002  # skip silent windows without calling a model
 
 log:

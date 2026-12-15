@@ -1,4 +1,8 @@
-// Skyroom (skyroom.online, vc.<university> rooms). Tested Dec 2026, Persian UI.
+// Skyroom (skyroom.online, vc.<university> rooms). Tested Dec 2026, Persian UI. Joins by itself as a guest.
+// @match skyroom\.online
+// @match ^https?://vc\d*\.[^/]+/ch/
+// @match ^https?://[^/]+/ch/[^/]+/?$
+// @detect document.querySelector('row.user-row, #btn_guest') && /skyroom/i.test(document.documentElement.innerHTML.slice(0, 200000))
 window.__caAdapter = {
   name: 'skyroom',
   state() {

@@ -19,7 +19,7 @@ class LLM:
         s = self.models[role]
         return (s, {}) if isinstance(s, str) else (s['model'], s.get('extra') or {})
 
-    def chat(self, role, messages, timeout=15, model=None, **kw):
+    def chat(self, role, messages, timeout=15, model=None, _role=None, **kw):
         m, extra = self._spec(role)
         body = {'model': model or m, 'temperature': 0, 'messages': messages}
         body.update(extra); body.update(kw)   # call-site settings win over config extras
@@ -30,8 +30,8 @@ class LLM:
             raise RuntimeError('%s %s' % (r.status_code, r.text[:200]))
         j = r.json()
         c = float((j.get('usage') or {}).get('cost') or 0)
-        self.cost += c; self.cost_by_role[role] += c
-        self.calls[role] += 1
+        self.cost += c; self.cost_by_role[_role or role] += c
+        self.calls[_role or role] += 1
         return j['choices'][0]['message']
 
     def _audio(self, b64):
