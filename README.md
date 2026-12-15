@@ -11,6 +11,7 @@ the way your classmates do, or notify you. You choose what it may do by itself.
 - **A CLI made for your own agent** (Claude Code, Codex, ...): `caa setup`, `caa doctor`, `caa join <link>`,
   `caa status`, `caa events`, `caa report`. JSON output, every error has a fix. See [AGENTS.md](AGENTS.md).
 - **Skyroom built in:** give it the class link; it opens a browser, joins as a guest and waits for the teacher.
+- **Adobe Connect built in** (hosted and university servers): joins as a guest in the browser (HTML client, never the app); chat, attendees, hand, statuses, polls. See [docs/ADOBE_CONNECT.md](docs/ADOBE_CONNECT.md).
   Other platforms: one small adapter your agent writes ([adapters/INTERFACE.md](adapters/INTERFACE.md)).
 - Any OpenAI-compatible endpoint (OpenRouter by default). About 2–10 cents per class hour.
 - Logs of everything, a live timeline page and an end-of-class report. Never touches mic or camera.

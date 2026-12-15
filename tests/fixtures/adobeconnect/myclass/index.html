@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- Fake Adobe Connect room for tests (no network, no real class). One URL like a real room (/myclass/):
+     login page -> launch page -> HTML client in iframe#html-meeting-frame, chosen by the query string as on a real server.
+     Structure copied from Adobe Connect 12.12.2 (see docs/ADOBE_CONNECT.md); the classic guest form (#guestEntry,
+     #guestName, #btnEnter) is the one Adobe Connect 9-11 servers use. Timeline inside common/meetinghtml/index.html. -->
+<html lang="en" xmlns:xxt="http://www.adobeconnect.com/xt/java/com.macromedia.airspeed.servlet.ui.XSLTExtensions">
+<meta charset="utf-8"><title>Electric Circuits 1 - Adobe Connect</title>
+<style>body{font:14px sans-serif;margin:0;background:#f5f5f5} .box{max-width:420px;margin:40px auto;background:#fff;padding:24px}
+#html-meeting-frame{border:0;width:100vw;height:100vh} #launchMeetingOptionCard{border:1px solid #ccc;padding:12px;margin:8px 0;cursor:pointer}</style>
+<body>
+<div id="loginSection" class="box" hidden>
+  <form name="contentForm" id="contentForm" onsubmit="return enter()">
+    <h2 id="loginFormRoomName">Electric Circuits 1</h2>
+    <p><input type="radio" name="entry" id="guestEntry" value="guest"> <label for="guestEntry">Enter as a Guest</label></p>
+    <p><input type="text" id="guestName" name="guestName" placeholder="Name"></p>
+    <p><input type="radio" name="entry" id="loginEntry" value="login" checked> <label for="loginEntry">Enter with your login and password (Registered User)</label></p>
+    <p><input type="text" id="login" name="login" placeholder="Login"> <input type="password" id="password" name="password"></p>
+    <p><input type="submit" id="btnEnter" name="btnEnter" value="Enter Room"></p>
+    <p id="err" style="color:#b00"></p>
+  </form>
+</div>
+<div id="launchMeetingOptionsPage" style="display:none" class="box">
+  <div id="launchMeetingName">Electric Circuits 1</div>
+  <div class="youHaveOpenedRecordingInAdobeApp">You have opened the session in the Adobe Connect app</div>
+  <div id="launchMeetingOptionCards">
+    <div id="launchMeetingOptionCard" onclick="openApp()"><img alt="Connect Logo" id="launchMeetingConnectLogoSmall">
+      <div><p id="launchMeetingOptionText">Not seeing the application open yet?</p><p id="launchMeetingOptionTextBold">Re-launch the Adobe Connect app</p></div></div>
+    <br><div id="hideContinueInBrowserForOfflineRecording">
+    <div id="launchMeetingOptionCard" onclick="continueInBrowser('launcher=false&openOriginalInBrowser=true')"><img alt="Connect Logo" id="launchMeetingConnectInBrowserLogo">
+      <div><p id="launchMeetingOptionText">Want to join this session in a browser?</p><p id="launchMeetingOptionTextBold">Continue in this browser</p></div></div></div>
+  </div>
+  <div class="downloadAdobeConnectAppAgain"><a href="javascript:void(0)" onclick="openApp()">Download the Adobe Connect app again</a></div>
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+function enter() {
+  const g = document.getElementById('guestEntry').checked, n = document.getElementById('guestName').value.trim();
+  if (!g) { document.getElementById('err').textContent = 'Entered username is not a valid email address.'; return false; }
+  if (!n) { document.getElementById('err').textContent = 'Please enter your name.'; return false; }
+  sessionStorage.setItem('acName', n);
+  location.search = '?session=breez' + Math.random().toString(36).slice(2, 10);
+  return false;
+}
+function openApp() { localStorage.setItem('acAppClicked', String(Date.now())); document.title = 'APP CLICKED'; }
+function continueInBrowser(p) { location.search = (location.search ? location.search + '&' : '?') + p; }
+if (q.get('launcher') === 'false' && sessionStorage.getItem('acName')) {
+  const f = document.createElement('iframe');
+  f.id = 'html-meeting-frame'; f.name = 'html-meeting-view-frame'; f.title = 'html-meeting'; f.setAttribute('role', 'application');
+  f.src = '../common/meetinghtml/index.html?name=' + encodeURIComponent(sessionStorage.getItem('acName'));
+  document.body.append(f);
+} else if (q.get('session') && sessionStorage.getItem('acName')) {
+  document.getElementById('launchMeetingOptionsPage').style.display = 'block';
+} else {
+  document.getElementById('loginSection').hidden = false;
+}
+</script>
+</html>

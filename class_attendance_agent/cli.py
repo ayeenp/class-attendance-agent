@@ -211,6 +211,12 @@ def cmd_doctor(args):
     url = c.get('url')
     if url:
         pl = platforms.by_url(url)
+        if not pl and not args.offline:   # self-hosted servers (vc.<university>/<room>/): look at the page's HTML
+            try:
+                import requests
+                pl = platforms.by_html(requests.get(url, timeout=10).text[:400000])
+            except Exception:
+                pass
         add('platform', bool(pl or c.get('adapter') not in (None, 'auto')), (pl or {}).get('name') and 'built in: %s (joins by itself: %s)' % (pl['name'], pl['name'] in platforms.JOIN) or 'no built-in adapter for this link',
             'write one: caa adapter new <platform>   (then caa adapter test)')
     else:

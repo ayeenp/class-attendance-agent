@@ -1,6 +1,8 @@
 """Built-in platforms. Each adapter file in adapters/ declares, in its header comments:
   // @match <regex>        (any number; tested against the class URL)
   // @detect <JS expression that is true on this platform's pages>   (optional, used when no @match fits)
+  // @detect-html <regex>   (optional, tested against the class page's HTML by `caa doctor` when no @match fits)
+  // @init <file under adapters/>   (optional, JS that must run before the page's own scripts, e.g. an audio tap)
 Dropping a new adapters/<name>.js with these lines makes it a supported platform; no Python change needed.
 Platforms with a join helper below can also enter the room by themselves (Skyroom)."""
 import os, re, time
@@ -16,13 +18,35 @@ def available():
         head = open(os.path.join(ADAPTERS, f), encoding='utf-8').read(3000)
         out.append({'name': f[:-3], 'path': os.path.abspath(os.path.join(ADAPTERS, f)),
                     'match': re.findall(r'^//\s*@match\s+(\S+)', head, re.M),
-                    'detect': (re.findall(r'^//\s*@detect\s+(.+)$', head, re.M) or [None])[0]})
+                    'detect': (re.findall(r'^//\s*@detect\s+(.+)$', head, re.M) or [None])[0],
+                    'detect_html': (re.findall(r'^//\s*@detect-html\s+(.+)$', head, re.M) or [None])[0],
+                    'init': [os.path.abspath(os.path.join(ADAPTERS, x)) for x in re.findall(r'^//\s*@init\s+(\S+)', head, re.M)]})
+    return out
+
+
+def init_scripts():
+    """Sources of every adapter's @init file. They are added to the class tab before it loads (the platform may not be
+    known yet for self-hosted servers); each one must be harmless on other sites."""
+    out = []
+    for p in available():
+        for f in p.get('init') or []:
+            try:
+                out.append(open(f, encoding='utf-8').read())
+            except OSError:
+                pass
     return out
 
 
 def by_url(url):
     for p in available():
         if any(re.search(m, url or '', re.I) for m in p['match']):
+            return p
+    return None
+
+
+def by_html(html):
+    for p in available():
+        if p.get('detect_html') and re.search(p['detect_html'], html or '', re.I):
             return p
     return None
 
@@ -90,4 +114,100 @@ def join_skyroom(page, name, log, timeout_s=1800):
     return 'timeout'
 
 
-JOIN = {'skyroom': join_skyroom}
+AC_ROOM = """() => { const f = document.querySelector('#html-meeting-frame'); let d = document;
+  try { if (f && f.contentDocument && f.contentDocument.body) d = f.contentDocument; } catch (e) {}
+  const pods = [...d.querySelectorAll('[id^="connectPod"], [id^="attendeeItemDiv-"], #chatPod')].filter(e => e.getClientRects().length).length;
+  const t = ((d.body && d.body.innerText) || '') + ' ' + ((document.body && document.body.innerText) || '');
+  return { pods, frame: !!f, recording: !!d.querySelector('#play-recording-shim-button'), text: t.slice(0, 3000) }; }"""
+AC_LOBBY = re.compile(r'waiting for host|has not yet started|once the host arrives|request to enter has been sent|'
+                      r'placed on hold|منتظر (میزبان|استاد|ورود)|هنوز شروع نشده|درخواست ورود', re.I)
+AC_BROWSER = re.compile(r'continue in (this )?browser|open in (the )?browser|join (in|from) (the |this )?browser|'
+                        r'ورود با مرورگر|ادامه (در|با) مرورگر|باز کردن در مرورگر', re.I)
+AC_NOT = re.compile(r'app|application|download|install|برنامه|نرم ?افزار|دانلود|نصب', re.I)
+
+
+def join_adobeconnect(page, name, log, timeout_s=1800):
+    """Guest entry on Adobe Connect rooms (<account>.adobeconnect.com/<room>, vc.<university>/<room>/). Picks "Enter as a
+    Guest", types the name, enters, then chooses the HTML client ("Continue in this browser" / "Open in browser" /
+    "ورود با مرورگر", or launcher=false), never the desktop app, and waits while the host has not started the room or
+    has to accept guests. Never touches mic or camera. A room that only admits registered users: the student signs in
+    once in the opened window; the session is kept in the browser profile."""
+    t0 = time.time(); said = set(); launcher_since = None; relaunched = False
+    def say(k, m):
+        if k not in said:
+            said.add(k); log(m)
+    def first_visible(sel):
+        loc = page.locator(sel)
+        for i in range(loc.count()):
+            if loc.nth(i).is_visible():
+                return loc.nth(i)
+        return None
+    while time.time() - t0 < timeout_s:
+        try:
+            st = page.evaluate(AC_ROOM)
+            if st['pods'] and not st['recording']:
+                return 'joined'
+            if st['recording']:
+                return 'joined (this link is a recording)'
+            # 1. launch page: pick the browser, never the app
+            card = page.locator('#launchMeetingConnectInBrowserLogo')
+            if card.count() and card.first.is_visible():
+                card.first.click(); say('browser', 'Adobe Connect: chose "Continue in this browser"'); time.sleep(3); continue
+            btn = None
+            for el in page.locator('button, a, input[type=button], input[type=submit], [role=button], [onclick]').all()[:200]:
+                try:
+                    if not el.is_visible():
+                        continue
+                    t = (el.inner_text() or el.get_attribute('value') or '').strip()
+                except Exception:
+                    continue
+                if t and len(t) < 60 and AC_BROWSER.search(t) and not AC_NOT.search(t):
+                    btn = el; break
+            if btn:
+                btn.click(); say('browser', 'Adobe Connect: chose the browser (HTML client)'); time.sleep(3); continue
+            launcher = page.locator('#launchMeetingOptionsPage, #launchMeetingPage')
+            if launcher.count() and any(launcher.nth(i).is_visible() for i in range(launcher.count())):
+                launcher_since = launcher_since or time.time()
+                if time.time() - launcher_since > 8 and not relaunched:
+                    relaunched = True
+                    u = page.url + ('&' if '?' in page.url else '?') + 'launcher=false'
+                    say('nolauncher', 'Adobe Connect: reopening with launcher=false (HTML client)')
+                    page.goto(u, wait_until='domcontentloaded', timeout=60000); continue
+            # 2. login page: guest entry
+            guest_name = first_visible('#guestName, form[name=contentForm] [name=guestName], input[name=guestName]')
+            if not guest_name:
+                radio = first_visible('#guestEntry, input[type=radio][value*=guest i], input[type=radio][id*=guest i]')
+                tab = radio or first_visible('[role=tab]:has-text("Guest"), [id*=guestTab i], label:has-text("Enter as a Guest"), '
+                                             'label:has-text("مهمان"), [role=tab]:has-text("مهمان")')
+                if tab:
+                    tab.click(); say('guest', 'Adobe Connect: entering as guest'); time.sleep(1); continue
+                if first_visible('#login, #name, input[name=login], #password, #pwd'):
+                    say('acct', 'Adobe Connect: this room asks for a registered account (no guest entry). Sign in yourself in '
+                                'the opened window once; the session is kept in the browser profile')
+            else:
+                radio = first_visible('#guestEntry')
+                if radio and not radio.is_checked():
+                    radio.click(); say('guest', 'Adobe Connect: entering as guest'); time.sleep(1)
+                if not guest_name.input_value():
+                    if not name:
+                        say('noname', 'Adobe Connect: no name to enter as guest (caa setup --display-name ...)')
+                        time.sleep(3); continue
+                    guest_name.fill(name); say('name', 'Adobe Connect: typed guest name ' + name)
+                enter = first_visible('#btnEnter, [name=btnEnter], form[name=contentForm] [type=submit], '
+                                      'form[name=contentForm] button:not([type=button])')
+                if enter:
+                    enter.click(); say('enter', 'Adobe Connect: pressed Enter Room'); time.sleep(4); continue
+                guest_name.press('Enter'); time.sleep(4); continue
+            # 3. entry screen of newer versions: just join (mic and camera stay as they are: off for guests)
+            join = first_visible('button:text-matches("^\\\\s*(join( room| meeting| now)?|enter( room)?|ورود به (کلاس|جلسه|اتاق))\\\\s*$", "i")')
+            if join and st['frame']:
+                join.click(); say('entry', 'Adobe Connect: pressed Join on the entry screen'); time.sleep(3); continue
+            if AC_LOBBY.search(st['text']):
+                say('lobby', 'Adobe Connect: waiting for the host to start the room or let guests in')
+        except Exception as e:
+            say('err' + type(e).__name__, 'Adobe Connect join: %r' % e)
+        time.sleep(3)
+    return 'timeout'
+
+
+JOIN = {'skyroom': join_skyroom, 'adobeconnect': join_adobeconnect}

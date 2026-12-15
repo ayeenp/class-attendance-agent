@@ -18,6 +18,8 @@ ACTIONS = r"""() => JSON.stringify(Object.entries((window.__caAdapter || {}).act
   ({ name: k, description: v.description || k, params: v.params || {}, required: v.required || Object.keys(v.params || {}) })))"""
 RUN = r"""async ([n, a, ctx]) => { const act = window.__caAdapter.actions[n]; if (!act) return JSON.stringify({ error: 'no such action' });
   const r = await act.run(a || {}, ctx || {}); return JSON.stringify(r === undefined ? null : r); }"""
+TAPPED = r"""() => { if (window.__caTap) return true; for (const f of document.querySelectorAll('iframe')) {
+  try { if (f.contentWindow.__caTap) return true; } catch (e) {} } return false; }"""
 PROFILE = os.path.join(os.path.expanduser('~'), '.class-attendance-agent', 'browser')
 
 
@@ -40,6 +42,8 @@ class Browser:
             self.browser = self.pw.chromium.connect_over_cdp(cdp); self.ctx = self.browser.contexts[0]; self.mode = 'attach'
         else:
             self.browser = None; self.ctx = self._launch(); self.mode = 'launch'
+            for s in platforms.init_scripts():   # before any page loads (e.g. Adobe Connect's audio tap)
+                self.ctx.add_init_script(s)
         self.page = None
         self.platform = None
         self.adapter_src = None
@@ -64,6 +68,20 @@ class Browser:
                 last = e
         raise SystemExit('Could not start a browser: %s\nInstall Chrome or Edge, or run: python -m playwright install chromium' % last)
 
+    def _init_page(self, p):
+        """Attach mode: add the adapters' @init scripts to this tab only (never to the student's other tabs)."""
+        if self.mode != 'attach' or getattr(p, '_ca_init', False):
+            return
+        try:
+            cdp = self.ctx.new_cdp_session(p)
+            cdp.send('Page.enable')   # without it Chrome does not run the scripts
+            for s in platforms.init_scripts():
+                cdp.send('Page.addScriptToEvaluateOnNewDocument', {'source': s})
+            self._cdp = getattr(self, '_cdp', []) + [cdp]   # keep the session: closing it drops the scripts
+            p._ca_init = True
+        except Exception as e:
+            self.log('could not add init scripts to the class tab: %r' % e)
+
     def tabs(self):
         return [p.url for p in self.ctx.pages]
 
@@ -82,7 +100,10 @@ class Browser:
                 return 'class tab not found (set class.url, or class.url_contains to match an open tab)'
             blank = next((x for x in self.ctx.pages if x.url in ('about:blank', 'chrome://newtab/')), None) if self.mode == 'launch' else None
             p = self.page = blank or self.ctx.new_page()
+            self._init_page(p)
             p.goto(self.url, wait_until='domcontentloaded', timeout=60000)
+        elif self.mode == 'attach':
+            self._init_page(p)   # an already open tab: the scripts apply from its next load
         plat = platforms.resolve(self.c.get('adapter', 'auto'), p.url or self.url, p)
         if not plat:
             return ('no built-in adapter for %s. Built in: %s. Ask your coding agent to write one (SETUP.md, step 5).'
@@ -104,7 +125,10 @@ class Browser:
             return self.open()
         a = p.evaluate('() => { ' + self.adapter_src + '\n return !!window.__caAdapter; }')
         r = p.evaluate(RECORDER)
-        return 'recorder %s, adapter %s' % (r, 'ok' if a else 'missing')
+        note = ''
+        if (self.platform or {}).get('init') and not p.evaluate(TAPPED):
+            note = ' (audio tap missing: the tab was open before the agent started; reload it once so audio can be captured)'
+        return 'recorder %s, adapter %s%s' % (r, 'ok' if a else 'missing', note)
 
     def tick(self):
         p = self.find()

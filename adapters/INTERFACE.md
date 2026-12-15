@@ -52,6 +52,10 @@ Things that matter:
 - **Toggles check their state first.** `set_hand({up})` must do nothing when the hand is already in that state.
 - Actions without parameters: `params: {}`, `required: []`.
 - Header lines `// @match <regex>` (class URLs) and optionally `// @detect <JS expression>` make the platform built in.
+  `// @detect-html <regex>` lets `caa doctor` recognise self-hosted servers from the page's HTML; `// @init <file>` names a
+  script (under adapters/) that runs before the page's own scripts, e.g. an audio tap (adobeconnect.js uses both).
+- **Audio the recorder cannot see** (Web Audio, media elements outside the DOM, iframes): add `audioStreams()` returning
+  MediaStreams; the recorder mixes them in. `run()` may be `async` (e.g. open a menu, then pick an item).
 - `notes` is re-checked every ~20 s while non-empty, so an attendance popup open before the run is not missed.
 
 Rules for writing one:

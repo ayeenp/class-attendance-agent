@@ -22,7 +22,7 @@ yourself. Never do anything visible in a class (post, raise a hand, react) witho
    `export CLASS_ATTENDANCE_API_KEY=...` to their shell profile. Never write it into the repo.
 5. **Check:** `caa --json doctor` until `"ok": true`. Each failed check has a `fix`. It tests the models (including that the
    listener accepts audio and the decider calls tools), the browser, the platform and the notification channels.
-6. **Platform.** `caa adapter list`. Skyroom is built in: the class link is all it needs. Otherwise:
+6. **Platform.** `caa adapter list`. Skyroom and Adobe Connect are built in: the class link is all they need. Otherwise:
    - Start their browser for attaching, with a separate profile, and have them open the class once:
      Linux `google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.caa-browser"`,
      macOS `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir="$HOME/.caa-browser"`,

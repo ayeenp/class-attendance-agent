@@ -36,7 +36,12 @@ caa report                                         # after class: what was taugh
 `--until` accepts 14:30, 2:30pm, 90m, 1.5h. A time already passed is an error.
 
 ## Platforms
-`caa adapter list` shows the built-in ones. **Skyroom** is fully built in: the class link is enough; it opens its own
+`caa adapter list` shows the built-in ones. **Adobe Connect** is built in too (any `*.adobeconnect.com` room, and university
+servers like `vc.<uni>/<room>/`, recognised from the page): it enters as a guest with `--display-name`, always picks the
+browser (HTML client) over the desktop app, waits until the host lets guests in, and offers `send_chat`, `set_hand`,
+`react` (agree, disagree, applause, laughter, speak_louder, speak_softer, speed_up, slow_down, step_away, clear) and
+`answer_poll`. Rooms without guest entry: the user signs in once in the opened window. Details: docs/ADOBE_CONNECT.md.
+**Skyroom** is fully built in: the class link is enough; it opens its own
 browser window, enters as a guest, waits in the queue and starts when the teacher opens the room.
 For any other platform the user's class must be open in their Chromium browser (started with
 `--remote-debugging-port=9222`, see SETUP.md) or you write an adapter:

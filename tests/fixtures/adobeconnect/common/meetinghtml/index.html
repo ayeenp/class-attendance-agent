@@ -1,0 +1,156 @@
+<!doctype html>
+<!-- Fake Adobe Connect HTML client (tests only). DOM copied from Adobe Connect 12.12.2:
+     chat pod: as rendered in a real recording; attendee pod, status menu, poll pod: as built by the client's own code.
+     Class names keep the real "<name>--<hash>" form. Audio plays through Web Audio like the real client (no <audio>).
+     Timeline after entering: 0-8 s lobby "Waiting for Host"; 8 s host arrives, pods appear; 10 s teacher audio
+     (roll call, repeats every 35 s); 22 s three students type حاضر; 40 s three hands go up; 50 s a poll opens. -->
+<html lang="en"><meta charset="utf-8"><title>html-meeting</title>
+<style>
+body{font:13px sans-serif;margin:0} .pod--2_NUXHfquySRNw_Ppy6ICI{border:1px solid #ccc;margin:6px;padding:6px;width:300px;display:inline-block;vertical-align:top}
+#lobby{padding:40px} [hidden]{display:none!important} #usDropDown{margin:6px} #userStatusMenu{border:1px solid #999;background:#fff;display:inline-block}
+[role=menuitem]{display:block;padding:2px 6px;cursor:pointer} [role=menuitem].is-selected{background:#dde}
+textarea{width:240px}
+</style>
+<body class="client">
+<div id="lobby" role="dialog" aria-label="Waiting for Host"><h3>Waiting for Host</h3>
+  <p>The meeting has not yet started. You will be able to access the meeting once the host arrives. Please wait.</p></div>
+<div id="container" hidden>
+ <div id="usDropDown" class="centrePaneMeetingDropDown--1abc">
+  <button id="usIcon" class="spectrum-ActionButton centrePaneMeetingDropDownButton--2abc" role="button"></button>
+  <button id="usChevron" class="spectrum-ActionButton" aria-label="Actions options" aria-haspopup="true">▾</button>
+  <div id="usMenuHost"></div>
+ </div>
+ <div id="podArea" role="main">
+  <div id="connectPod11" class="pod--2_NUXHfquySRNw_Ppy6ICI">
+   <div class="podPrimaryBar--2Vw6SaEid6wE12N5XtMSBR" role="region"><h2 id="Attendees" class="podTitle--1c4NxOm_cSTDsBtTXWvyOX" aria-label="Attendees">Attendees</h2></div>
+   <div class="podContent--ZqyBee02YqmnSQn83E3Z3"><div id="attendeeVirtualGrid" class="connectAccordion--3xyz" role="list"></div></div>
+  </div>
+  <div id="connectPod222" class="pod--2_NUXHfquySRNw_Ppy6ICI">
+   <div class="podPrimaryBar--2Vw6SaEid6wE12N5XtMSBR noBorder--ky9lKs88kqUl1wttwF3Q" role="region"><h2 id="General Chat " class="podTitle--1c4NxOm_cSTDsBtTXWvyOX" role="application" aria-label="General Chat ">General Chat</h2></div>
+   <div class="podContent--ZqyBee02YqmnSQn83E3Z3">
+    <div id="chatPod" class="chatPod--Y7W2hS6yYrp4oMuKiuU-k">
+     <div id="chatTabBar_222" class="chatTabBar--3YQ9e0U9HF0TsOhonQ-JOo"><div id="ChatTabList_222" class="ChatTabList--1c3kkgwDONu3kq4OlIH1Ea">
+      <div class="spectrum-Tabs spectrum-Tabs--horizontal" role="tablist">
+       <div id="chatIndex_0_222" class="spectrum-Tabs-item is-selected chatTab--2Z-u-Ws2dobMKo0vl9R5BB" role="tab" aria-selected="true" aria-label="Everyone tab. Use arrow keys to move to other tabs.">
+        <span class="spectrum-Tabs-itemLabel"><div class="chatTabButton--2eUd8gXCS2BPV2N2pqZ9_z"><div class="chatTabDisplayName--2Kp2C50QKm_kF_XtwOH2oE">Everyone</div></div></span></div></div></div></div>
+     <div class="chatContentAreaContainer--1fOZdz7AGq-dIGc_SmCLbH" role="log" aria-live="polite">
+      <div id="chatArea" class="chatContentArea--3MxNvrb8yLLVMhuQ1BG_WX" role="contentinfo"></div></div>
+     <div class="chatWhoIsTypingAreaContainer--25UWUvVR7gDtirpzfnglKw"><div class="chatWhoIsTypingArea--ZGPlHC6eDe1pE8eCREDXH"></div></div>
+     <div class="chatComposeArea--1xyz" id="chatComposeArea"><div id="childContainerDiv">
+      <textarea id="typingArea" class="typingArea--2xyz" placeholder="Type here" maxlength="1024" aria-label="Chat Typing Area. Type Here. Press enter to send the message."></textarea>
+      <div id="multiLinetextAreaButtons"><button aria-label="Send" id="chatSendButton">Send</button></div></div></div>
+    </div>
+   </div>
+  </div>
+  <div id="connectPod301" class="pod--2_NUXHfquySRNw_Ppy6ICI">
+   <div class="podPrimaryBar--2Vw6SaEid6wE12N5XtMSBR" role="region"><h2 id="pollTitle" class="podTitle--1c4NxOm_cSTDsBtTXWvyOX">Poll</h2></div>
+   <div class="podContent--ZqyBee02YqmnSQn83E3Z3">
+    <div id="pollPod" class="pollPod--EH2ncBjj9DFDUK2dECpUc"><div id="pollToolbarDiv" class="pollToolbarParticipantDiv--1UK67gakhrqtXB4on-AqYi"></div>
+     <div id="pollPodContentDiv" class="pollPodContentDiv--1QwcyCXFTjTWmqnF3vpBGm partcipantContentDiv--rnca4Wnjrc3ne0At2msnP">
+      <div id="pollPodContentEditViewDiv" class="pollPodContentEditViewDiv--13IHlMFphgUTaIMqfMIetN"><div id="participantContentEditViewDiv" class="participantContentEditViewDiv--TEyfwYuj8sQLpeuih3iH">No poll question posted by presenter/ host</div></div>
+     </div></div>
+   </div>
+  </div>
+ </div>
+</div>
+<script>
+const ME = new URLSearchParams(location.search).get('name') || 'Guest';
+const S = { q: 'RaiseHand', a: 'Agree', d: 'Disagree', ap: 'Applaud', l: 'Laugh', s: 'StepAway', lo: 'SpeakLouder', so: 'SpeakSoftly', f: 'SpeedUp', sl: 'SlowDown' };
+const VAL = { speechQuestion: 'RaiseHand', speechAgree: 'Agree', speechDisagree: 'Disagree', speechApplause: 'Applaud', speechLaughter: 'Laugh',
+  steppedAway: 'StepAway', speechLouder: 'SpeakLouder', speechQuieter: 'SpeakSoftly', speechFaster: 'SpeedUp', speechSlower: 'SlowDown' };
+const ARIA = { RaiseHand: 'has raised hand', Agree: 'has agreed', Disagree: 'has disagreed', Applaud: 'has applauded', Laugh: 'has laughed', StepAway: 'has stepped away',
+  SpeakLouder: 'has requested to speak louder', SpeakSoftly: 'has requested to speak softer', SpeedUp: 'has requested to speed up', SlowDown: 'has requested to slow down' };
+const EMOJI = ['Agree', 'Disagree', 'Applaud', 'Laugh', 'SpeakLouder', 'SpeakSoftly', 'SpeedUp', 'SlowDown'];
+const users = [
+  { id: 3, n: 'دکتر محمدی', role: 'host', st: [] },
+  { id: 7, n: 'علی رضایی', role: 'viewer', st: [] }, { id: 8, n: 'نیما احمدی', role: 'viewer', st: [] },
+  { id: 9, n: 'مریم حسینی', role: 'viewer', st: [] }, { id: 10, n: 'رضا محمدی', role: 'viewer', st: [] },
+  { id: 12, n: ME, role: 'viewer', st: [], me: true, guest: true },
+];
+const me = users.find(u => u.me);
+window.__fake = { users, actions: [] };
+function icon(s) { return `<svg viewBox="0 0 18 18" class="attendeeItemRightIcon---ZWaZnGKz4AtQPy0_Jtzx"><rect class="Us${s}AttendeePod18Cls-1" width="14" height="14"/></svg>`; }
+function drawPeople() {
+  const groups = [['Hosts', 'host'], ['Presenters', 'presenter'], ['Participants', 'viewer']];
+  let h = '';
+  for (const [label, role] of groups) {
+    const items = users.filter(u => u.role === role);
+    h += `<div class="customAccordionHeader--1Fxyz${items.length ? '' : ' customAccordionHeaderDisabled--2xyz'}" role="button" aria-expanded="true" tabindex="-1">` +
+         `<div class="headerContainer--3xyz"><svg viewBox="0 0 6 10"></svg><span class="customAttendeeGroupText--1xyz">${label} (${items.length})</span></div></div>`;
+    for (const u of items) {
+      const order = [...u.st].sort((a, b) => (b === 'StepAway') - (a === 'StepAway') || (a === 'RaiseHand') - (b === 'RaiseHand'));
+      const aria = ' ' + u.n + (u.guest ? ' Guest' : u.me ? ' You' : '') + (order.length ? ' ' + ARIA[order[0]] : '');
+      h += `<div id="attendeeItemDiv-${u.id}" class="attendeeItem--1L-N1xIcV65SuDXMPf-JYo" role="listitem" tabindex="-1" aria-label="${aria}">` +
+           `<div id="attendeeItemUserNameDiv-${u.id}" class="attendeeUserNameDiv--34TRbXYBhxfYtUfW-SyOE2"><div class="attendeeUserNameInnerDiv--1AXPx4pmIZVZiMkCVav_BM">` +
+           `<span id="attendeeItemUserNameSpan-${u.id}" class="${u.me ? 'attendeeUserNameSelf--3xyz' : 'attendeeUserName--1bDwNpCLyJE2vaqwOaeC0u'}">${u.n}</span></div>` +
+           (u.guest ? ` <span id="attendeeItemGuest-${u.id}" class="attendeeItemGuest--1LYu3x--PfG6u6j0AXgHea">Guest</span>` : '') +
+           (u.me ? `<span id="attendeeItemYou-${u.id}" class="attendeeItemGuest--1LYu3x--PfG6u6j0AXgHea">You</span>` : '') + `</div>` +
+           `<div id="attendeeItemRightIconContainer-${u.id}" class="attendeeItemRightIconContainer--3u54yOSmOvIvvGTa75g4x0">${u.st.map(icon).join('')}</div></div>`;
+    }
+  }
+  document.getElementById('attendeeVirtualGrid').innerHTML = h;
+  const top = me.st[me.st.length - 1];
+  document.getElementById('usIcon').setAttribute('aria-label', 'User Status Icon. Your user status is ' + (top ? ({ RaiseHand: 'Raise Hand' })[top] || top : 'Default') + '. ' +
+    (top ? 'Press tab and enter to set new status or press enter or space to set to default' : 'Press tab to set a status.'));
+}
+function setStatus(u, s, on) {
+  if (on) { if (EMOJI.includes(s)) u.st = u.st.filter(x => !EMOJI.includes(x)); if (!u.st.includes(s)) u.st.push(s); }
+  else u.st = u.st.filter(x => x !== s);
+  drawPeople();
+}
+// status menu (#usDropDown): icon = raise hand when no status, else clear the newest one; chevron opens #userStatusMenu
+document.getElementById('usIcon').onclick = () => { window.__fake.actions.push('icon'); me.st.length ? setStatus(me, me.st[me.st.length - 1], false) : setStatus(me, 'RaiseHand', true); };
+document.getElementById('usChevron').onclick = () => {
+  const host = document.getElementById('usMenuHost');
+  if (host.innerHTML) { host.innerHTML = ''; return; }
+  const item = (v, label) => `<div id="usMenuItem-${v}" role="menuitem" class="${me.st.includes(VAL[v]) ? 'is-selected' : ''}" data-v="${v}">${label}</div>`;
+  host.innerHTML = `<div id="userStatusMenu" role="menu">` + (me.st.length ? `<div id="usClearStatus" role="menuitem" data-v="clearStatus">Clear Status</div><hr>` : '') +
+    `<span>ACTIONS</span>` + item('speechQuestion', 'Raise Hand') + item('speechAgree', 'Agree') + item('speechDisagree', 'Disagree') + item('speechApplause', 'Applaud') +
+    item('speechLaughter', 'Laugh') + item('steppedAway', 'Step Away') + `<span>REQUESTS</span>` + item('speechLouder', 'Speak Louder') + item('speechQuieter', 'Speak Softer') +
+    item('speechFaster', 'Speed Up') + item('speechSlower', 'Slow Down') + `</div>`;
+  host.querySelectorAll('[role=menuitem]').forEach(el => el.onclick = () => {
+    const v = el.dataset.v; window.__fake.actions.push('menu:' + v); host.innerHTML = '';
+    if (v === 'clearStatus') { me.st = []; drawPeople(); return; }
+    setStatus(me, VAL[v], !me.st.includes(VAL[v]));
+  });
+};
+// chat: exact structure of a real chat message
+function post(from, text) {
+  const area = document.getElementById('chatArea');
+  const m = document.createElement('div'); m.className = 'chatIndividualMessage--IntdQwOo-jr9XRxDxKbH3';
+  m.innerHTML = '<div class="chatIndividualMessageContentWrapperDiv--3_-ljsHfbddoYb57h1tELa"><span class="chatMessageSender--DWciMGe1kN4RIucfuWC0f"></span>' +
+    ' <span class="chatIndividualMessageContent--ZoTO-kllP1-hUR76ZCyod"></span><span class="chatMessageTime--mfT0iWBdHWhH_u8MKaTqn"></span></div>';
+  m.querySelector('[class^="chatMessageSender--"]').textContent = from + ':';
+  m.querySelector('[class^="chatIndividualMessageContent--"]').textContent = text;
+  area.append(m); area.setAttribute('aria-label', 'Reading all ' + area.children.length + ' messages.');
+}
+const box = document.getElementById('typingArea');
+box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); const t = box.value.trim(); if (t) { post(ME, t); window.__fake.actions.push('chat:' + t); } box.value = ''; } });
+document.getElementById('chatSendButton').onclick = () => { const t = box.value.trim(); if (t) post(ME, t); box.value = ''; };
+// poll: participant open view as built by the client
+function openPoll() {
+  const opts = ['آنلاین', 'حضوری'];
+  document.getElementById('pollTitle').textContent = 'نظرسنجی';
+  document.getElementById('pollPodContentDiv').innerHTML =
+    '<div class="pollPodContentOpenViewDiv--2Wom_EDXVgfxR-SvAL8WrQ" id="pollPodContentOpenViewDiv"><div class="pollQuestion--2S74HQCQNjXZOo8naZ511s">جلسه بعد آنلاین باشد یا حضوری؟</div>' +
+    '<div class="optionsQuestionOpenView--hS1jVH7_yd1tBpacBXNOQ"><div class="singleChoiceQuestionOptionsArea--2185abGKQvoxUA0hrfa9Jy"><div class="singleChoiceQuestionOptionsGroup--3J6s_ITl613pjWzOBVAN-_" role="radiogroup">' +
+    opts.map((o, i) => `<div class="singleChoiceQuestionIndividualOption--2c8zMG5bQVCrz0Pd9yR69B" id="${i}_301" value="${i}"><div class="singleChoiceOptionUpperDiv--34cZsSLeCrbXRIE2vGbrRX" id="singleChoiceOptionUpperDiv_301_${i}">` +
+      `<label class="spectrum-Radio singleChoiceOptionRadioButton--2wh2enL8jh4DafqqPRhhnv"><input type="radio" class="spectrum-Radio-input" id="singleChoiceOptionRadioButton_301_${i}" name="poll301" value="${i}"><span class="spectrum-Radio-button"></span></label>` +
+      `<div class="singleChoiceOptionUpperDivText--3MjlHOK40lFY1c6DbKAoLd" id="singleChoiceOptionUpperDivText_301_${i}"><div class="singleChoiceRadioButtonLabel--2VmbEhCRZ1i8LBgag6_DaV" id="singleChoiceRadioButtonLabel_301_${i}">${o}</div></div></div></div>`).join('') +
+    '</div></div></div></div>';
+  document.querySelectorAll('input[name=poll301]').forEach(r => r.onchange = () => window.__fake.actions.push('vote:' + opts[+r.value]));
+}
+// audio: Web Audio, like the real client (decoded buffer -> destination)
+const ac = new AudioContext(); let buf = null;
+fetch('class.mp3').then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(b => { buf = b; });
+function speak() { if (!buf) return setTimeout(speak, 500); if (ac.state === 'suspended') ac.resume(); const s = ac.createBufferSource(); s.buffer = buf; s.connect(ac.destination); s.start(); }
+setTimeout(() => {   // the host arrives
+  document.getElementById('lobby').hidden = true; document.getElementById('container').hidden = false; drawPeople();
+  post('دکتر محمدی', 'سلام، چند دقیقه دیگر شروع می‌کنیم');
+  setTimeout(speak, 2000); setInterval(speak, 35000);
+  setTimeout(() => { post('علی رضایی', 'حاضر'); post('نیما احمدی', 'حاضر'); post('مریم حسینی', 'حاضر'); }, 14000);
+  setTimeout(() => { for (const id of [7, 9, 10]) setStatus(users.find(u => u.id === id), 'RaiseHand', true); setStatus(users.find(u => u.id === 8), 'Agree', true); }, 32000);
+  setTimeout(openPoll, 42000);
+}, 8000);
+</script>
+</html>
