@@ -117,6 +117,8 @@ def cmd_setup(args):
             c[k] = v
     if args.url:
         c.pop('url_contains', None)
+    if args.headless:
+        c['headless'] = args.headless == 'true'
     c.setdefault('adapter', 'auto')
     if args.rules:
         cfg['rules'] = args.rules
@@ -534,6 +536,7 @@ def parser():
     s.add_argument('--fact', action='append', help='extra fact key=value (repeatable)'); s.add_argument('--profile-text', help='the profile in plain words instead')
     s.add_argument('--platform'); s.add_argument('--language'); s.add_argument('--url'); s.add_argument('--until'); s.add_argument('--class-name')
     s.add_argument('--browser', choices=['auto', 'attach', 'launch']); s.add_argument('--cdp-url')
+    s.add_argument('--headless', choices=['true', 'false'], help='launch mode: hide the browser window (servers, no display)')
     s.add_argument('--rules', help='your rules in plain words'); s.add_argument('--notify', action='append', help='Apprise URL (repeatable), e.g. ntfy://my-topic')
     s.add_argument('--allow', action='append', help='permission action=auto|tell|off (repeatable)')
     s.add_argument('--base-url', help='OpenAI-compatible endpoint'); s.add_argument('--api-key-env', help='env var holding the key')
