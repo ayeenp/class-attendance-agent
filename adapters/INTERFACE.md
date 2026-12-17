@@ -21,6 +21,9 @@ window.__caAdapter = {
       chat: [ { from: 'Sara K', text: 'present' } ],   // last ~15 public chat messages, oldest first
       notes: '',                          // anything else on screen that may ask for a response, as short text:
                                           // an open poll, an attendance popup, a quiz banner. '' when nothing.
+      dropped: null,                      // optional: a short reason when the page shows the student is no longer in
+                                          // the room (dropped, kicked, "reload the page"); the agent then opens the
+                                          // class link again and re-enters through the join helper. null when in.
     };
   },
 
@@ -72,6 +75,9 @@ Things that matter:
   `caa join <link>` pick the adapter by itself. Without a matching @match or @detect, pass `--adapter <name>`.
   `// @detect-html <regex>` lets `caa doctor` recognise self-hosted servers from the page's HTML; `// @init <file>` names a
   script (under adapters/) that runs before the page's own scripts, e.g. an audio tap (adobeconnect.js uses both).
+  `// @rejoin-after-silence <seconds>` makes the agent re-enter when the class tab has heard nothing from its server over
+  a websocket for that long (a dead connection the page does not show); only for platforms whose socket pings every few
+  seconds (skyroom.js: 180).
 - **Audio the recorder cannot see** (Web Audio, media elements outside the DOM, iframes): add `audioStreams()` returning
   MediaStreams; the recorder mixes them in. `run()` may be `async` (e.g. open a menu, then pick an item).
 - `notes` is re-checked every ~20 s while non-empty, so an attendance popup open before the run is not missed.

@@ -54,6 +54,32 @@ check('same poll told once', len(sent) == 1, sent)
 a.execute('notify_student', {'message': 'استاد از شما سوال پرسید'}, 'سارا کریمی', [], '', poll)
 check('something else is still told', len(sent) == 2, sent)
 
+# out of the room: the adapter's `dropped`, or a silent socket on platforms that rejoin after one
+class FakeBrowser:
+    def __init__(self, silent, limit=180):
+        self.platform = {'name': 'skyroom', 'rejoin_silence': limit}; self.silent = silent
+    def silent_s(self):
+        return self.silent
+a.browser = FakeBrowser(10)
+check('not out of the room before it ever got in', a.out_of_room({'state': {'dropped': 'back on the login page'}}) is None)
+a.reached_room = True
+check('dropped, from the adapter', a.out_of_room({'state': {'dropped': 'back on the login page'}}) == 'back on the login page')
+check('in the room with a live socket', a.out_of_room({'state': {'dropped': None}}) is None)
+a.browser = FakeBrowser(200)
+check('socket silent too long', 'no word from the class server for 200 s' == a.out_of_room({'state': {}}))
+a.browser = FakeBrowser(200, limit=0)
+check('silence alone is no drop without @rejoin-after-silence', a.out_of_room({'state': {}}) is None)
+rejoins = []
+a.rejoin = lambda why: rejoins.append(why) or True
+a.rejoin_when_due('back on the login page')
+check('waits a moment before rejoining', rejoins == [] and a.dropped_since)
+a.dropped_since = time.time() - 6
+a.rejoin_when_due('back on the login page')
+check('rejoins once the drop lasts', rejoins == ['back on the login page'], rejoins)
+a.dropped_since, a.last_rejoin = time.time() - 6, time.time() - 20
+a.rejoin_when_due('back on the login page')
+check('waits longer right after a rejoin', len(rejoins) == 1, rejoins)
+
 # privacy
 check('student id masked', masked_profile(cfg['profile'])['student_id'] == '*******60')
 

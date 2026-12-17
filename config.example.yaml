@@ -19,6 +19,7 @@ class:
   cdp_url: http://127.0.0.1:9222    # attach only: your Chromium-based browser, started with --remote-debugging-port=9222
   until: "14:30"                    # 14:30, 2:30pm, 90m, 1.5h (a bare number is minutes); empty = until the tab closes
   join_timeout_min: 30              # how long to wait for the host to open the room / let guests in
+  queue_recheck_s: 300              # Skyroom: still in the queue after this long, open the room again (0 = never)
   reload_for_audio: true            # attach: reload a class tab that was open before the agent started (for audio)
 
 # Per action: auto = do it, tell = only notify you what it would do, off = never. Unlisted actions use default.

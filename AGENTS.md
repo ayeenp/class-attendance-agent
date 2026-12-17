@@ -87,7 +87,7 @@ caa --json report                                  # after class: taught, announ
 
 | field | meaning |
 |---|---|
-| `state` | `starting` (opening the class) · `queued` (waiting for the teacher / host) · `needs_sign_in` (no guest entry) · `in_room` · `ended` · `error` (could not join, or the run crashed) |
+| `state` | `starting` (opening the class) · `queued` (waiting for the teacher / host) · `needs_sign_in` (no guest entry) · `in_room` · `rejoining` (dropped out of the room, entering again) · `ended` · `error` (could not join, or the run crashed) |
 | `ok` | false only when `state` is `error`; then `error` and `fix` say why (exit code 1) |
 | `joined` | `{ok, state, platform, me, me_found, detail}`: `ok` = it got into the room; `me` = the user's name as found in the participant list |
 | `platform`, `class` | adapter name; class name (from `--class-name`, the page title, or the link) |
@@ -95,6 +95,7 @@ caa --json report                                  # after class: taught, announ
 | `skips`, `skips_by_reason` | a check reached the threshold but the decider was not asked: `cooldown` (right after a wake) or `already_handled` (same cue as one handled, nothing new; the student's own name is never skipped this way) |
 | `actions`, `actions_noop`, `actions_failed` | adapter actions that did something; that had nothing to do ("already up", "already answered"); that failed ("not found", bad params) |
 | `suggestions`, `notifications` | would have done (permission `tell`); notifications actually delivered |
+| `rejoins` | times it dropped out of the room and entered again |
 | `cost_usd`, `errors`, `last_errors`, `ended_by`, `report` | running cost; error count and the last 3; why it ended (`until`, `user`, `tab_closed`, `no_adapter`, `join_timeout`, `error`); report.md path |
 
 ## Events
@@ -118,7 +119,12 @@ What the user sees:
 
 ## Platforms
 `caa adapter list` shows the installed ones and their actions. **Skyroom** is fully built in: the class link is enough;
-it enters as a guest, waits in the queue and starts when the teacher opens the room. **Adobe Connect** is built in too
+it enters as a guest under `--display-name` (typed into Skyroom's hidden nickname field), waits in the queue and starts
+when the teacher opens the room. Skyroom does not always let guests who were already waiting in, so after
+`class.queue_recheck_s` (default 300, 0 = never) in the queue it opens the room again. When the student drops out of the
+room ("reload the page", back on the login page, or no word from the server for 180 s) it enters again by itself
+(`state: rejoining`, then `in_room`), until `--until`; without an end time, a rejoin that cannot get in within
+`class.join_timeout_min` ends the session (`ended_by: join_timeout`). **Adobe Connect** is built in too
 (any `*.adobeconnect.com` room, and university servers like `vc.<uni>/<room>/`, recognised from the page): it enters as a
 guest with `--display-name`, always picks the browser (HTML client) over the desktop app, waits until the host lets
 guests in, and offers `send_chat`, `set_hand`, `react` (agree, disagree, applause, laughter, speak_louder, speak_softer,
