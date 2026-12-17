@@ -45,6 +45,7 @@ class Browser:
         self.found_open = False      # attach: the class tab was already open
         self.reloaded = False
         self.title = ''
+        self.ws_at = None            # last websocket frame from the class server (see silent_s)
         try:
             if mode == 'attach':
                 if not _cdp_up(cdp):
@@ -114,8 +115,9 @@ class Browser:
         self.page = next((p for p in self.ctx.pages if key and key in p.url), None)
         return self.page
 
-    def open(self):
-        """Find or open the class tab, pick the adapter, join if the platform can. Returns a short status."""
+    def open(self, timeout_s=None):
+        """Find or open the class tab, pick the adapter, join if the platform can (waiting up to timeout_s, default
+        class.join_timeout_min). Returns a short status."""
         p = self.find()
         if not p:
             if not self.url:
@@ -123,7 +125,7 @@ class Browser:
             blank = next((x for x in self.ctx.pages if x.url in ('about:blank', 'chrome://newtab/')), None) if self.mode == 'launch' else None
             p = self.page = blank or self.ctx.new_page()
             self.opened_tab = self.opened_tab or not blank
-            self._init_page(p)
+            self._init_page(p); self._watch(p)
             p.goto(self.url, wait_until='domcontentloaded', timeout=60000)
         elif self.mode == 'attach':
             self._init_page(p)   # an already open tab: the scripts apply from its next load
@@ -148,18 +150,60 @@ class Browser:
                     p.reload(wait_until='domcontentloaded', timeout=60000)
             except Exception as e:
                 self.log('could not reload the class tab: %r' % e)
+        return self._join(p, timeout_s)
+
+    def _join(self, p, timeout_s=None):
+        """Enter the room through the platform's join helper, if it has one."""
+        plat = self.platform
+        self._watch(p)
         j = platforms.JOIN.get(plat['name'])
         if j and self.c.get('join', True):
             name = self.c.get('_join_name')
             if self.on_state:
                 self.on_state('joining')
-            r = j(p, name, self.log, int(float(self.c.get('join_timeout_min', 30)) * 60), state=self.on_state)
+            if timeout_s is None:
+                timeout_s = float(self.c.get('join_timeout_min', 30)) * 60
+            r = j(p, name, self.log, int(timeout_s), state=self.on_state, url=self.url or None,
+                  queue_recheck_s=float(self.c.get('queue_recheck_s', 300) or 0))
             try:
                 self.title = (p.title() or '').strip() or self.title
             except Exception:
                 pass
+            self.ws_at = time.time() if self.ws_at else None   # silence counts from here, not from before the join
             return 'platform %s, %s' % (plat['name'], r)
         return 'platform %s (sign in and enter the room in that tab yourself if needed)' % plat['name']
+
+    def rejoin(self, timeout_s=None):
+        """The student dropped out of the room: open the class link again in the same tab (a new one if that tab is
+        gone or crashed) and enter through the join helper. Returns a short status like open()."""
+        p = self.find()
+        if p and self.url:
+            try:
+                p.goto(self.url, wait_until='domcontentloaded', timeout=60000)
+                return self._join(p, timeout_s)
+            except Exception as e:
+                self.log('could not reload the class tab (%s); opening a new one' % str(e).split('\n')[0][:200])
+                try:
+                    p.close()
+                except Exception:
+                    pass
+                self.page = None
+        return self.open(timeout_s)
+
+    def _watch(self, p):
+        """Remember when the page last heard from its server over a websocket (for platforms that rejoin after a
+        silence: @rejoin-after-silence)."""
+        if getattr(p, '_ca_ws', False):
+            return
+        p._ca_ws = True
+        def on_ws(ws):
+            self.ws_at = time.time()
+            ws.on('framereceived', lambda _: setattr(self, 'ws_at', time.time()))
+        p.on('websocket', on_ws)
+
+    def silent_s(self):
+        """Seconds since the class tab last heard from its server over a websocket (0 when it never opened one)."""
+        return time.time() - self.ws_at if self.ws_at else 0
 
     def inject(self):
         p = self.find()
