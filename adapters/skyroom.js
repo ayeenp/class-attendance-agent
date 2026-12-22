@@ -3,6 +3,7 @@
 // @match ^https?://vc\d*\.[^/]+/ch/
 // @match ^https?://[^/]+/ch/[^/]+/?$
 // @detect document.querySelector('row.user-row, #btn_guest') && /skyroom/i.test(document.documentElement.innerHTML.slice(0, 200000))
+// @rejoin-after-silence 180
 window.__caAdapter = {
   name: 'skyroom',
   state() {
@@ -17,7 +18,15 @@ window.__caAdapter = {
     const lines = mb ? mb.innerText.trim().split('\n').map(s => s.trim()).filter(Boolean) : [];
     const chat = [];
     for (let i = 0; i + 1 < lines.length; i += 2) chat.push({ from: lines[i], text: lines[i + 1] });
-    return { me: null, participants, chat: chat.slice(-15), notes: '' };
+    // Out of the room (network drop, kicked, the room restarted): the agent opens the room again and re-enters.
+    const shown = id => { const e = document.getElementById(id); return !!(e && e.offsetParent); };
+    const room = document.getElementById('page_room');
+    let dropped = null;
+    if (!room) dropped = rows.length ? null : 'the tab no longer shows the Skyroom room';   // older layouts have no #page_room
+    else if (shown('page_reload')) dropped = 'Skyroom asks to reload the page';
+    else if (shown('btn_guest')) dropped = 'back on the login page';
+    else if (!room.offsetParent) dropped = 'out of the room' + ((document.getElementById('error_message') || {}).innerText || '').trim().replace(/\s+/g, ' ').replace(/^(.)/, ': $1').slice(0, 160);
+    return { me: null, participants, chat: chat.slice(-15), notes: '', dropped };
   },
   actions: {
     send_chat: {

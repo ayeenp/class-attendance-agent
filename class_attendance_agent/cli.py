@@ -480,7 +480,8 @@ def _tail(sid, n=800):
 
 def _summary(s):
     """One session as JSON. state: starting (opening the tab) | queued (waiting for the teacher / host) |
-    needs_sign_in (no guest entry: the student must sign in once) | in_room | ended | error (could not join, or crashed)."""
+    needs_sign_in (no guest entry: the student must sign in once) | in_room | rejoining (dropped out of the room, entering
+    again) | ended | error (could not join, or crashed)."""
     from .events import read
     d = _log_dir(s)
     ev = read(d) if d else []
@@ -494,15 +495,17 @@ def _summary(s):
     alive = _alive(s.get('pid'))
     err = next((e for e in reversed(joins) if e['state'] == 'error'), None)
     crashed = not alive and not end and time.time() - s.get('started', 0) > 3
+    in_room = any(e['state'] == 'in_room' for e in joins)
     if err or crashed:
         state = 'error'
     elif end:
         state = 'ended'
-    elif jstate in ('queued', 'needs_sign_in', 'in_room'):
+    elif jstate in ('queued', 'needs_sign_in', 'in_room', 'rejoining'):
         state = jstate
+    elif jstate == 'joining' and in_room:
+        state = 'rejoining'   # the join helper is entering again after a drop
     else:
         state = 'starting'
-    in_room = any(e['state'] == 'in_room' for e in joins)
     me = next((e.get('me') for e in ev if e['kind'] == 'note' and e.get('me')), None)
     plat = next((e.get('platform') for e in reversed(joins) if e.get('platform')), None) or \
         next((e.get('platform') for e in ev if e['kind'] == 'note' and e.get('platform')), None)
@@ -521,7 +524,7 @@ def _summary(s):
          'actions_noop': sum(1 for e in ev if e['kind'] == 'action' and e.get('outcome') == 'noop'),
          'actions_failed': sum(1 for e in ev if e['kind'] == 'action' and e.get('outcome') == 'failed'),
          'suggestions': k.get('suggestion', 0), 'notifications': sum(1 for e in ev if e['kind'] == 'notify' and e.get('delivered')),
-         'errors': k.get('error', 0),
+         'errors': k.get('error', 0), 'rejoins': sum(1 for e in joins if e['state'] == 'rejoining'),
          'cost_usd': (end or last_check).get('cost_usd', 0), 'last_event_seq': ev[-1]['seq'] if ev else 0,
          'last_errors': [e.get('message') for e in ev if e['kind'] == 'error'][-3:],
          'ended_by': (end or {}).get('ended_by'),

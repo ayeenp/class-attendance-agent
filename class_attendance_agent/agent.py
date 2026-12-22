@@ -143,6 +143,8 @@ class Agent:
         self.prev_chat, self.prev_status, self.prev_notes = [], {}, ''
         self.last_room = 0          # when the room check last ran
         self.me_seen = False
+        self.dropped_since = None   # when the room last showed the student out of it (rejoin after a short wait)
+        self.last_rejoin = 0
 
     def perm(self, name):
         return self.perms.get(name, self.perms.get('default', 'tell'))
@@ -249,7 +251,13 @@ class Agent:
         missing = 0
         while not self.end or time.time() < self.end:
             try:
-                d = self.browser.tick()
+                try:
+                    d = self.browser.tick()
+                except Exception as e:
+                    if not self.reached_room:
+                        raise
+                    # the tab crashed or is between pages: a drop if it lasts (rejoin_when_due waits a moment first)
+                    d = {'rec': True, 'adapter': True, 'state': {'dropped': 'the class tab does not answer (%s)' % str(e).split(chr(10))[0][:120]}}
                 if d is None:
                     missing += 1
                     if self.browser.url and missing in (3, 15):
@@ -268,6 +276,12 @@ class Agent:
                         self.send('Class needs you', 'I cannot hear the class: reload the class tab once (it was open before I started). '
                                   'Until then I only follow the chat and the participant list.', 'you')
                     self.adapter_actions = self.browser.actions(); time.sleep(2); continue
+                why = self.out_of_room(d)
+                if why:
+                    if not self.rejoin_when_due(why):
+                        break
+                    time.sleep(1); continue
+                self.dropped_since = None
                 if not self.adapter_actions:
                     self.adapter_actions = self.browser.actions()
                 if self.join_state != 'in_room':
@@ -282,6 +296,46 @@ class Agent:
                 self.ev.emit('error', 'ERROR %r' % e, where='loop', message=repr(e)); time.sleep(3)
         else:
             self.ended_by = 'until'
+
+    def out_of_room(self, d):
+        """Why the student is no longer in the room, or None: the adapter's state() says so (`dropped`), or the platform
+        rejoins after a silence (@rejoin-after-silence) and the class tab has heard nothing from its server for that long.
+        Only once it has been in the room."""
+        if not self.reached_room:
+            return None
+        why = (d.get('state') or {}).get('dropped')
+        limit = (self.browser.platform or {}).get('rejoin_silence') or 0
+        if not why and limit and self.browser.silent_s() > limit:
+            why = 'no word from the class server for %d s' % self.browser.silent_s()
+        return why
+
+    def rejoin_when_due(self, why):
+        """Out of the room: wait a few seconds (it may come back by itself; longer right after a rejoin, so a page that
+        keeps dropping is not reopened every few seconds), then rejoin. False = give up and end the session."""
+        now = time.time()
+        if not self.dropped_since:
+            self.dropped_since = now
+            self.ev.emit('note', 'out of the room: ' + why, text='out of the room: ' + why)
+        if now - self.dropped_since < (5 if now - self.last_rejoin > 60 else 30):
+            return True
+        return self.rejoin(why)
+
+    def rejoin(self, why):
+        """Open the class again and re-enter, waiting up to class.join_timeout_min (never past the end time). With an
+        end time it keeps trying until then; without one, a rejoin that times out ends the session."""
+        self.n['rejoins'] += 1; self.last_rejoin = time.time(); self.dropped_since = None
+        self.set_state('rejoining', detail=why)
+        limit = float(self.cfg['class'].get('join_timeout_min', 30)) * 60
+        if self.end:
+            limit = min(limit, max(1, self.end - time.time()))
+        r = self.browser.rejoin(limit)
+        self.ev.emit('note', 'rejoin: ' + r, text='rejoin: ' + r)
+        if r.endswith('timeout') and not self.end:
+            self.ended_by = 'join_timeout'
+            self.send('Class needs you', 'I dropped out of the class (%s) and could not get back in within %d min. Join '
+                      'yourself, or ask me to try again.' % (why, limit // 60), 'you')
+            return False
+        return True
 
     def is_me(self, name, me):
         n = bare(name).lower()
