@@ -381,6 +381,13 @@ def cmd_doctor(args):
             add('model_listener_audio', True, '%s accepts audio' % L._spec('listener')[0])
         except Exception as e:
             add('model_listener_audio', False, str(e)[:200], net_problem(e) or 'llm.models.listener must accept input_audio (default xiaomi/mimo-v2.6-flash on OpenRouter)')
+        if L._spec('transcriber')[0] != L._spec('listener')[0]:
+            try:
+                L.chat('transcriber', [{'role': 'user', 'content': [{'type': 'text', 'text': 'Transcribe this audio. Output only the transcript.'},
+                                                                    {'type': 'input_audio', 'input_audio': {'data': _silence_wav(), 'format': 'wav'}}]}], timeout=25, max_tokens=32)
+                add('model_transcriber_audio', True, '%s accepts audio' % L._spec('transcriber')[0])
+            except Exception as e:
+                add('model_transcriber_audio', False, str(e)[:200], net_problem(e) or 'llm.models.transcriber must accept input_audio (default google/gemini-3.8-flash on OpenRouter)')
         try:
             calls = L.decide('Call the tool.', {'q': 'teacher: everyone type present'}, [{'name': 'send_chat', 'description': 'Type in chat.', 'params': {'text': {'type': 'string'}}, 'required': ['text']}], raise_errors=True)
             add('model_decider_tools', calls and calls[0][0] == 'send_chat', 'decider called %s' % [x[0] for x in calls], 'llm.models.decider must support tool calling')

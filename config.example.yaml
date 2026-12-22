@@ -42,7 +42,7 @@ llm:
   audio_format: webm                       # what the listener accepts: webm, or wav/mp3 (needs ffmpeg)
   models:
     listener: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}     # hears 8 s of audio every ~4 s
-    transcriber: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}  # only on wake
+    transcriber: {model: google/gemini-3.8-flash, extra: {reasoning: {effort: minimal}}}  # transcripts (wakes + live log)
     room: {model: qwen/qwen3.7-flash, extra: {reasoning: {effort: none}}}            # reads chat/status changes (~$0.000008/call)
     decider: {model: deepseek/deepseek-v4.1-flash-1214, extra: {reasoning: {effort: low}}}  # picks tools on wake
     decider_fallback: {model: openai/gpt-6-luna, extra: {reasoning: {effort: low}}}

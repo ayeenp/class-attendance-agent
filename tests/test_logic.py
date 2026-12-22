@@ -169,5 +169,35 @@ check('chat_last carries clock + relative age for live and before join for histo
 dl = fmt_done_list(ag1.done, time.time())
 check('already_done_by_me carries time, age, action and cue', dl and all(k in dl[0] for k in ('time', 'age', 'action', 'cue')) and 'عدد یک' in dl[0]['cue'], dl)
 
+# Fix 3: refused audio format retries once as ogg/opus via ffmpeg (transcriber and listener)
+import base64, shutil, subprocess
+from class_attendance_agent.llm import LLM
+if shutil.which('ffmpeg'):
+    # Build a tiny real 0.5 s webm/opus clip in memory
+    tiny_webm = subprocess.run(
+        ['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5',
+         '-ac', '1', '-ar', '16000', '-c:a', 'libopus', '-b:a', '16k', '-f', 'webm', 'pipe:1'],
+        capture_output=True, check=True
+    ).stdout
+    tiny_b64 = base64.b64encode(tiny_webm).decode()
+    notes_3, errs_3, seen_fmts = [], [], []
+    L3 = LLM({'models': {'transcriber': 'm', 'listener': 'm'}, 'audio_format': 'webm'}, errs_3.append, note=notes_3.append)
+    def fake_chat_fmt(role, msgs, **kw):
+        ia = next(p['input_audio'] for p in msgs[0]['content'] if p.get('type') == 'input_audio')
+        seen_fmts.append((role, ia['format'], base64.b64decode(ia['data'])[:4]))
+        if ia['format'] == 'webm':
+            e = RuntimeError('400 {"error":{"message":"invalid audio format, only mp3/flac/m4a/wav/ogg are supported"}}')
+            e.status = 400
+            raise e
+        return {'content': 'حاضر' if role == 'transcriber' else '0.9'}
+    L3.chat = fake_chat_fmt
+    tr_out = L3.transcribe(tiny_b64, 'Persian')
+    ls_out = L3.listen('prompt', tiny_b64)
+    check('transcriber retries refused webm as ogg/opus', tr_out == 'حاضر' and ('transcriber', 'ogg', b'OggS') in seen_fmts, (tr_out, seen_fmts))
+    check('listener retries refused webm as ogg/opus', ls_out == 0.9 and ('listener', 'ogg', b'OggS') in seen_fmts, (ls_out, seen_fmts))
+    check('format fallback logged as retry notes, no errors', len(errs_3) == 0 and any('ogg/opus' in n for n in notes_3), (errs_3, notes_3))
+else:
+    print('SKIP ffmpeg format-fallback test (ffmpeg not installed)')
+
 print('ALL PASS' if ok else 'SOME FAILED')
 sys.exit(0 if ok else 1)
