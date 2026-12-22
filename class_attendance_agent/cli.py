@@ -906,7 +906,7 @@ def cmd_check(args):
         else:
             shown = next((n for n in ppl if bare(n).lower() in names), None) or next((n for n in ppl if YOU.search(n)), None)
         res['me_found'] = bool(shown)
-        res['me_by'] = 'marker' if marked else 'name'
+        res['me_by'] = ('marker' if marked else 'name') if rows else None   # unknown until the room lists people
         res['me_as_shown'] = shown   # how the room shows the student's own participant
         res['display_name'] = idn['display']
         res['name_ok'] = bool(shown) and same_name(shown, idn['display'] or '')
