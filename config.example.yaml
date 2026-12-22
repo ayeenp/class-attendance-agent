@@ -64,6 +64,6 @@ agent:
 
 log:
   dir: logs             # relative to this file; one folder per class: events.jsonl, run.log, report.md, report.json (docs/LOGS.md)
-  transcript: all       # all = a running transcript in the log (~1-2 cents/hour more), wakes = only when woken, off
+  transcript: all       # all = a running transcript in the log (~8 cents/hour more), wakes = only when woken, off
   summary: true         # end-of-class summary written by the decider model
   report_language: English

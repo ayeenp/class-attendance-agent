@@ -24,6 +24,10 @@ Fixes from the live Kargah Electrical Skyroom trial:
   otherwise load the page and pick by cheap DOM/script (`@detect`) or HTML (`@detect-html`) signatures (`--adapter`
   still overrides). Clear errors now list every URL hint and signature probed, and `adapters/INTERFACE.md` documents how
   third-party adapters declare signatures.
+- **README and its GIF for 0.4.1:** the GIF shows the new Gemini transcript step, the decider that sees what it already
+  did, the `Why:` line on phone notifications, and two new scenes (the same request again: it waits; a new request
+  later: it answers again). Its source is now in the repo (`docs/gif/architecture.html`, rebuilt by `docs/gif/render.py`).
+  README cost line corrected to about 30¢ per 1.5-hour class with the defaults (Gemini running transcript included).
 
 ## 0.4.0 (2026-12-21)
 
