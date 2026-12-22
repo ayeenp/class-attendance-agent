@@ -62,6 +62,7 @@ class Browser:
         self.log('browser: ' + self.desc)
         self.page = None
         self.platform = None
+        self.detect_trace = None
         self.adapter_src = None
 
     @staticmethod
@@ -134,10 +135,10 @@ class Browser:
             self.title = (p.title() or '').strip()
         except Exception:
             pass
-        plat = platforms.resolve(self.c.get('adapter', 'auto'), p.url or self.url, p)
+        plat, trace = platforms.resolve_with_trace(self.c.get('adapter', 'auto'), self.url or p.url, p)
+        self.detect_trace = trace
         if not plat:
-            return ('no adapter for %s. Installed: %s. Write one (caa adapter new <platform>, SETUP.md step 6) or pass '
-                    '--adapter <name or path>' % (p.url, ', '.join(x['name'] for x in platforms.available())))
+            return platforms.format_no_adapter(trace)
         self.platform = plat
         self.adapter_src = open(plat['path'], encoding='utf-8').read()
         if getattr(self, 'found_open', False) and plat.get('init') and not self.reloaded and self.c.get('reload_for_audio', True):

@@ -26,12 +26,16 @@ class AdapterNotFound(Exception):
 
 
 def _info(path, origin='built-in'):
-    head = open(path, encoding='utf-8').read(3000)
+    head = open(path, encoding='utf-8').read(4000)
     base = os.path.dirname(path)
+    detects = [x.strip() for x in re.findall(r'^//\s*@detect\s+(.+)$', head, re.M) if x.strip()]
+    detect_htmls = [x.strip() for x in re.findall(r'^//\s*@detect-html\s+(.+)$', head, re.M) if x.strip()]
     return {'name': os.path.basename(path)[:-3], 'path': os.path.abspath(path), 'origin': origin,
             'match': re.findall(r'^//\s*@match\s+(\S+)', head, re.M),
-            'detect': (re.findall(r'^//\s*@detect\s+(.+)$', head, re.M) or [None])[0],
-            'detect_html': (re.findall(r'^//\s*@detect-html\s+(.+)$', head, re.M) or [None])[0],
+            'detect': ' || '.join('(%s)' % x for x in detects) if len(detects) > 1 else (detects[0] if detects else None),
+            'detect_list': detects,
+            'detect_html': '|'.join('(?:%s)' % x for x in detect_htmls) if len(detect_htmls) > 1 else (detect_htmls[0] if detect_htmls else None),
+            'detect_html_list': detect_htmls,
             'init': [os.path.abspath(os.path.join(base, x)) for x in re.findall(r'^//\s*@init\s+(\S+)', head, re.M)],
             'rejoin_silence': float((re.findall(r'^//\s*@rejoin-after-silence\s+(\d+(?:\.\d+)?)', head, re.M) or [0])[0])}
 
@@ -93,55 +97,183 @@ def init_scripts():
     return out
 
 
-def by_url(url):
-    for p in available():
-        if any(re.search(m, url or '', re.I) for m in p['match']):
-            return p
-    return None
+def match_urls(url, adapters=None):
+    """All installed adapters whose @match URL hints match `url`."""
+    ads = available() if adapters is None else adapters
+    return [p for p in ads if any(re.search(m, url or '', re.I) for m in p.get('match') or [])]
 
 
-def by_html(html):
-    for p in available():
-        if p.get('detect_html') and re.search(p['detect_html'], html or '', re.I):
-            return p
-    return None
+def by_url(url, adapters=None):
+    """Unique URL match: returns the adapter only when exactly one installed adapter claims `url`, else None."""
+    hits = match_urls(url, adapters=adapters)
+    return hits[0] if len(hits) == 1 else None
 
 
-def by_page(page):
-    for p in available():
-        if p['detect']:
+def match_html(html, adapters=None):
+    """All installed adapters whose @detect-html signature matches `html`."""
+    ads = available() if adapters is None else adapters
+    return [p for p in ads if p.get('detect_html') and re.search(p['detect_html'], html or '', re.I)]
+
+
+def by_html(html, adapters=None):
+    """Unique HTML signature match, else None."""
+    hits = match_html(html, adapters=adapters)
+    return hits[0] if len(hits) == 1 else None
+
+
+def match_page(page, adapters=None):
+    """All installed adapters whose @detect DOM/script signature evaluates truthy on `page`."""
+    ads = available() if adapters is None else adapters
+    hits = []
+    for p in ads:
+        if p.get('detect'):
             try:
                 if page.evaluate('() => !!(' + p['detect'] + ')'):
-                    return p
+                    hits.append(p)
             except Exception:
                 pass
-    return None
+    return hits
 
 
-def find(adapter):
+def by_page(page, adapters=None):
+    """Unique loaded-page signature match, else None."""
+    hits = match_page(page, adapters=adapters)
+    return hits[0] if len(hits) == 1 else None
+
+
+def find(adapter, adapters=None):
     """A platform name or a path to a .js file -> adapter info, or None."""
     if not adapter or adapter == 'auto':
         return None
     if os.path.isfile(adapter):
         return _info(adapter, 'path')
-    return next((x for x in available() if x['name'] == adapter), None)
+    ads = available() if adapters is None else adapters
+    return next((x for x in ads if x['name'] == adapter), None)
 
 
-def resolve(adapter, url, page=None):
-    """adapter: 'auto', a platform name, or a path to a .js file. Auto: the link (@match), then the open page (@detect),
-    then the page's HTML (@detect-html)."""
-    if adapter and adapter != 'auto':
-        p = find(adapter)
-        if p:
-            return p
-        raise AdapterNotFound('adapter %r not found. Installed: %s' % (adapter, ', '.join(x['name'] for x in available())))
-    found = by_url(url) or (by_page(page) if page else None)
-    if not found and page is not None:
+def resolve_with_trace(adapter, url, page=None, html=None, adapters=None):
+    """Resolve the platform adapter and return (adapter_or_None, trace).
+    Rules:
+      1. Explicit --adapter (name or path) always overrides.
+      2. URL hints (@match): pick immediately ONLY on a unique match.
+      3. Otherwise probe page signatures on the loaded page (@detect), then HTML signatures (@detect-html).
+         If URL hints matched >1 adapter (ambiguous URL), probe those candidates first before probing all adapters.
+    """
+    ads = available() if adapters is None else list(adapters)
+    page_url = None
+    page_title = None
+    if page is not None:
         try:
-            found = by_html(page.content()[:400000])
+            page_url = page.url
         except Exception:
             pass
-    return found
+        try:
+            page_title = (page.title() or '').strip() or None
+        except Exception:
+            pass
+    trace = {
+        'url': url, 'page_url': page_url, 'page_title': page_title, 'by': None,
+        'url_probed': [p['name'] for p in ads if p.get('match')], 'url_matches': [],
+        'page_probed': [], 'page_matches': [], 'html_probed': [], 'html_matches': [], 'ambiguous': [],
+    }
+    if adapter and adapter != 'auto':
+        p = find(adapter, adapters=ads)
+        if p:
+            trace['by'] = 'override'
+            return p, trace
+        raise AdapterNotFound('adapter %r not found. Installed: %s' % (adapter, ', '.join(x['name'] for x in ads)))
+
+    # 1. URL hints (check both requested URL and post-redirect page URL if different)
+    urls = [u for u in dict.fromkeys([url, page_url]) if u]
+    url_hits = []
+    seen_u = set()
+    for u in urls:
+        for p in match_urls(u, adapters=ads):
+            if p['name'] not in seen_u:
+                seen_u.add(p['name']); url_hits.append(p)
+    trace['url_matches'] = [p['name'] for p in url_hits]
+    if len(url_hits) == 1:
+        trace['by'] = 'url'
+        return url_hits[0], trace
+
+    # Narrow to URL-matched candidates first when URL was ambiguous, else all adapters
+    groups = [url_hits, [p for p in ads if p['name'] not in seen_u]] if len(url_hits) > 1 else [ads]
+
+    # 2. Loaded page DOM/script signatures (@detect)
+    if page is not None:
+        for attempt in (1, 2):
+            probed, hits = [], []
+            for grp in groups:
+                grp_det = [p for p in grp if p.get('detect')]
+                probed += [p['name'] for p in grp_det]
+                hits = match_page(page, adapters=grp_det)
+                if hits:
+                    break
+            trace['page_probed'] = list(dict.fromkeys(probed))
+            trace['page_matches'] = [p['name'] for p in hits]
+            if len(hits) == 1:
+                trace['by'] = 'page'
+                return hits[0], trace
+            if len(hits) > 1:
+                trace['ambiguous'] = [p['name'] for p in hits]
+                return None, trace
+            if attempt == 1:
+                time.sleep(0.6)   # let SPA login/room scripts finish mounting once before giving up
+
+    # 3. HTML signatures (@detect-html)
+    html_src = html
+    if html_src is None and page is not None:
+        try:
+            html_src = page.content()[:400000]
+        except Exception:
+            html_src = None
+    if html_src is not None:
+        probed, hits = [], []
+        for grp in groups:
+            grp_h = [p for p in grp if p.get('detect_html')]
+            probed += [p['name'] for p in grp_h]
+            hits = match_html(html_src, adapters=grp_h)
+            if hits:
+                break
+        trace['html_probed'] = list(dict.fromkeys(probed))
+        trace['html_matches'] = [p['name'] for p in hits]
+        if len(hits) == 1:
+            trace['by'] = 'html'
+            return hits[0], trace
+        if len(hits) > 1:
+            trace['ambiguous'] = [p['name'] for p in hits]
+            return None, trace
+
+    if len(url_hits) > 1:
+        trace['ambiguous'] = [p['name'] for p in url_hits]
+    return None, trace
+
+
+def format_no_adapter(trace):
+    """Clear error listing everything probed when auto-detection finds no unique adapter."""
+    target = trace.get('page_url') or trace.get('url') or '(no url)'
+    title = (' (title: %r)' % trace['page_title']) if trace.get('page_title') else ''
+    amb = trace.get('ambiguous') or []
+    if amb:
+        return ('ambiguous platform for %s%s: multiple adapters matched (%s). Pass --adapter <name> to pick one.'
+                % (target, title, ', '.join(amb)))
+    parts = []
+    if trace.get('url_probed'):
+        parts.append('URL hints [%s] -> %s' % (', '.join(trace['url_probed']), ', '.join(trace.get('url_matches') or []) or 'none'))
+    if trace.get('page_probed'):
+        parts.append('page signatures (@detect) [%s] -> %s' % (', '.join(trace['page_probed']), ', '.join(trace.get('page_matches') or []) or 'none'))
+    if trace.get('html_probed'):
+        parts.append('HTML signatures (@detect-html) [%s] -> %s' % (', '.join(trace['html_probed']), ', '.join(trace.get('html_matches') or []) or 'none'))
+    probed_str = '; '.join(parts) or 'no adapters with URL hints or page signatures installed'
+    return ('no adapter for %s%s. Probed: %s. Write one (caa adapter new <platform>, SETUP.md step 6) or pass --adapter <name or path>'
+            % (target, title, probed_str))
+
+
+def resolve(adapter, url, page=None, html=None):
+    """adapter: 'auto', a platform name, or a path to a .js file. Auto: unique link (@match), then open page (@detect),
+    then page HTML (@detect-html)."""
+    plat, _ = resolve_with_trace(adapter, url, page=page, html=html)
+    return plat
 
 
 def same_name(a, b):

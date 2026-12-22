@@ -297,24 +297,25 @@ def _browser_check(c):
 
 
 def _platform_for(c, url, offline=False):
-    """(platform name or None, how) from the adapter setting, the link, or the page's HTML."""
+    """(platform name or None, how) from the adapter setting, a unique URL hint, or the page's HTML signature."""
     from . import platforms
     a = c.get('adapter') or 'auto'
     if a != 'auto':
         p = platforms.find(a)
         return (p['name'], 'set: %s' % p['path']) if p else (None, 'adapter %r not found' % a)
-    p = platforms.by_url(url)
+    p, trace = platforms.resolve_with_trace('auto', url)
     if p:
         return p['name'], 'from the link'
     if not offline:
         try:
             import requests
-            p = platforms.by_html(requests.get(url, timeout=10).text[:400000])
+            r = requests.get(url, timeout=10, allow_redirects=True)
+            p, trace = platforms.resolve_with_trace('auto', r.url or url, html=r.text[:400000])
             if p:
-                return p['name'], 'from the page'
+                return p['name'], 'from the page' if trace.get('by') == 'html' else 'from the link'
         except Exception:
             pass
-    return None, 'no installed adapter matches this link or page'
+    return None, platforms.format_no_adapter(trace)
 
 
 def cmd_doctor(args):
@@ -795,7 +796,7 @@ ADAPTER_TEMPLATE = r"""// %(name)s adapter. Contract: adapters/INTERFACE.md (in 
 // Check with: caa adapter test --url <class link>   (read-only: shows state, actions, audio, me_found, hints)
 %(mark)s
 // @match %(match)s
-%(detect)swindow.__caAdapter = {
+%(detect)s%(detect_html)swindow.__caAdapter = {
   name: '%(name)s',
   state() {
     // READ ONLY. Never click here. Return empty lists while the page loads.
@@ -822,7 +823,7 @@ ADAPTER_TEMPLATE = r"""// %(name)s adapter. Contract: adapters/INTERFACE.md (in 
 def cmd_adapter(args):
     from . import platforms
     if args.sub == 'list':
-        rows = [{'name': p['name'], 'origin': p['origin'], 'path': p['path'], 'match': p['match'], 'actions': platforms.action_names(p['path']),
+        rows = [{'name': p['name'], 'origin': p['origin'], 'path': p['path'], 'match': p['match'], 'has_signature': bool(p.get('detect') or p.get('detect_html')), 'actions': platforms.action_names(p['path']),
                  'joins_by_itself': p['name'] in platforms.JOIN} for p in platforms.available()]
         out(args, {'ok': True, 'adapters': rows, 'your_adapters_dir': platforms.user_dir()},
             '\n'.join('%-13s %-8s %s  actions: %s%s' % (r['name'], r['origin'], ', '.join(r['match']) or '(by page)', ', '.join(r['actions']),
@@ -844,7 +845,8 @@ def cmd_adapter(args):
         builtin = next((x for x in platforms.available() if x['name'] == name and x['origin'] == 'built-in'), None)
         open(p, 'w', encoding='utf-8').write(ADAPTER_TEMPLATE % {
             'name': name, 'mark': TEMPLATE_MARK, 'match': args.match or (name + r'\.example\.com'),
-            'detect': ('// @detect %s\n' % args.detect) if args.detect else ''})
+            'detect': ('// @detect %s\n' % args.detect) if args.detect else '// Optional page signature (DOM/script markers when URL alone is ambiguous; see adapters/INTERFACE.md):\n// // @detect document.querySelector(\'#my-room-marker\')\n',
+            'detect_html': ('// @detect-html %s\n' % args.detect_html) if getattr(args, 'detect_html', None) else ''})
         out(args, {'ok': True, 'path': p, 'replaces_builtin': bool(builtin), 'match': args.match or None,
                    'next': 'fill state() and the actions (adapters/INTERFACE.md), set @match, delete the caa-template line, then: caa adapter test --url <class link>'},
             'Created %s%s\nFill it in (adapters/INTERFACE.md), then: caa adapter test --url <class link>' % (p, ' (replaces the built-in %s)' % name if builtin else ''))
@@ -886,6 +888,9 @@ def cmd_check(args):
             res['join_log'] = [m for m in join_log if not m.startswith('browser: ')]
         p = b.find()
         res['tab'] = p.url if p else None
+        if b.detect_trace:
+            res['detected_by'] = b.detect_trace.get('by')
+            res['detection'] = b.detect_trace
         if not b.platform:
             raise Fail(res['open'], 'caa adapter new <platform> --match "<regex for the link>", or --adapter <name or path>', **res)
         res['platform'] = b.platform['name']; res['adapter_path'] = b.platform['path']; res['inject'] = b.inject()
@@ -1112,6 +1117,7 @@ def parser():
     x = asp.add_parser('new', help='write a template to ~/.class-attendance-agent/adapters/<platform>.js'); common(x)
     x.add_argument('name', help='platform name, e.g. campuslive'); x.add_argument('--match', help='regex for the class links of this platform')
     x.add_argument('--detect', help='optional JS expression true on this platform\'s pages (used when no @match fits)')
+    x.add_argument('--detect-html', help='optional regex matched against page HTML (used by caa doctor and as a fallback)')
     def test_args(x):
         x.add_argument('--url', help='class link'); x.add_argument('--adapter', help='adapter name or path (default: picked by link/page)')
         x.add_argument('--seconds', type=float, default=10, help='seconds to listen for audio (default 10)')
