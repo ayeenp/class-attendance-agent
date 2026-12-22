@@ -78,10 +78,16 @@ def main():
             return json.loads(urllib.request.urlopen(r).read())
         a = post({'X-Mana-Webhook-Id': 'dlv-1'}); b = post({'X-Mana-Webhook-Id': 'dlv-1'})
         check('a redelivery is not sent twice', a == {'ok': True} and b.get('duplicate') and len(got) == 2, (a, b, len(got)))
-        # 4. the log has no secret and no message text
+        # 4. a new secret (install.py --rotate) works at once, the old one stops, without a restart
+        new = 'N3w-' + 'y' * 30; open(sf, 'w').write(new)
+        old_n = Notifier({'urls': [url]}, lambda m: None, lambda m: None)
+        new_n = Notifier({'urls': ['json://127.0.0.1:%d/?+X-Caa-Token=%s' % (port, new)]}, lambda m: None, lambda m: None)
+        check('after rotation the old secret is refused', old_n.send('a', 'old') is False and len(got) == 2, len(got))
+        check('after rotation the new secret works', new_n.send('a', 'new') is True and len(got) == 3, len(got))
+        # 5. the log has no secret and no message text
         logf.flush(); time.sleep(0.2)
         log = open(os.path.join(d, 'relay.log')).read()
-        check('log has no secret and no text', secret not in log and 'not-the-secret-123' not in log and 'Ohm' not in log and 'sent one message' in log, log)
+        check('log has no secret and no text', secret not in log and new not in log and 'not-the-secret-123' not in log and 'Ohm' not in log and 'sent one message' in log, log)
     finally:
         p.terminate(); p.wait(5); lq.shutdown()
     print('ALL PASS' if ok else 'SOME FAILED')

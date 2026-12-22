@@ -62,6 +62,8 @@ class Sender:
 
 
 def make_handler(secret, sender, log):
+    """secret: the shared secret, or a callable returning it (read on every request, so --rotate takes effect at once)."""
+    current = secret if callable(secret) else (lambda: secret)
     sent_at, seen, lock = [], {}, threading.Lock()
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -88,7 +90,12 @@ def make_handler(secret, sender, log):
             auth = self.headers.get('Authorization') or ''
             if not given and auth.lower().startswith('bearer '):
                 given = auth[7:].strip()
-            if not (given and hmac.compare_digest(given.encode(), secret.encode())):
+            try:
+                want = current()
+            except Exception:
+                log('cannot read the secret file')
+                return self.reply(500, {'ok': False, 'error': 'relay misconfigured'})
+            if not (want and given and hmac.compare_digest(given.encode(), want.encode())):
                 log('refused a request: missing or wrong secret')
                 return self.reply(401, {'ok': False, 'error': 'missing or wrong secret'})
             try:
@@ -140,12 +147,12 @@ def main(argv=None):
     secret_file = a.secret_file or cfg.get('secret_file')
     if not port or not secret_file:
         sys.exit('relay: needs --port and --secret-file (or --config)')
-    secret = open(secret_file, encoding='utf-8').read().strip()
-    if len(secret) < 24:
+    read_secret = lambda: open(secret_file, encoding='utf-8').read().strip()
+    if len(read_secret()) < 24:
         sys.exit('relay: the secret in %s is too short' % secret_file)
     log = lambda m: print(time.strftime('%Y-%m-%d %H:%M:%S ') + m, flush=True)
     sender = Sender(a.linq_url, json.loads(a.linq_headers) if a.linq_headers else None)
-    srv = http.server.ThreadingHTTPServer(('127.0.0.1', int(port)), make_handler(secret, sender, log))
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', int(port)), make_handler(read_secret, sender, log))
     log('listening on 127.0.0.1:%s' % port)
     srv.serve_forever()
 

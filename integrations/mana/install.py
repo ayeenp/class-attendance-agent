@@ -53,7 +53,9 @@ def install(rotate=False):
     cfg.setdefault('port', free_port()); cfg['secret_file'] = sf
     json.dump(cfg, open(cf, 'w'), indent=1)
     shutil.copyfile(os.path.join(HERE, 'relay.py'), os.path.join(HOME, 'relay.py'))
-    update_daemon(NAME, 'python %s/relay.py --config %s' % (HOME, cf))      # restarts it with the new code / secret
+    update_daemon(NAME, 'python %s/relay.py --config %s' % (HOME, cf))
+    import subprocess   # update_daemon leaves an unchanged config running: restart so new relay code is used
+    subprocess.run(['supervisorctl', 'restart', NAME], capture_output=True, timeout=60)
     register_ingress(NAME, cfg['port'])
     url = webhook_url()
     if not url:
