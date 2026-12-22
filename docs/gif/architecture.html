@@ -1,0 +1,293 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>caa architecture GIF source</title>
+<!-- Source of docs/architecture.gif. Deterministic timeline: render(t) draws the frame at t seconds.
+     Open in a browser to preview (it plays itself); docs/gif/render.py turns it into the GIF. -->
+<style>
+  :root { --bg:#fbf8f6; --card:#fdfcfb; --line:#e2dbd4; --ink:#24211f; --mute:#8a827b; --faint:#b9b0a8;
+          --blue:#2d5fb3; --bluefill:#eef3fb; --terra:#b5563a; --track:#eee6df; --idle:#b8a99c; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { width:1280px; height:600px; overflow:hidden; background:var(--bg); }
+  body { font-family:"Liberation Sans", Arimo, Helvetica, Arial, sans-serif; color:var(--ink); position:relative; }
+  .abs { position:absolute; }
+  .card { position:absolute; background:var(--card); border:1.5px solid var(--line); border-radius:12px; }
+  #stage { position:absolute; inset:0; }
+  #fade { position:absolute; inset:0; background:var(--bg); pointer-events:none; }
+  /* header */
+  #cap { left:22px; top:19px; height:30px; display:flex; align-items:center; gap:12px; white-space:nowrap; }
+  #capnum { width:30px; height:30px; border-radius:15px; background:#1f1c1a; color:#fff; font-size:16px; font-weight:700;
+            display:flex; align-items:center; justify-content:center; }
+  #captext { font-size:23px; }
+  #brand { right:20px; top:24px; font-size:19px; color:var(--mute); }
+  /* class window */
+  #win { left:20px; top:64px; width:760px; height:516px; }
+  #winhead { left:0; top:0; width:100%; height:42px; border-bottom:1.5px solid var(--line); }
+  .dot { position:absolute; top:16px; width:10px; height:10px; border-radius:5px; background:#ddd5ce; }
+  #wintitle { left:82px; top:10px; font-size:19px; color:var(--mute); }
+  #live { right:28px; top:10px; font-size:19px; color:var(--mute); display:flex; gap:10px; align-items:center; }
+  #clock { color:var(--faint); font-variant-numeric:tabular-nums; }
+  #livedot { width:10px; height:10px; border-radius:5px; background:#8a827b; }
+  #divv { left:458px; top:54px; width:1.5px; height:247px; background:var(--line); }
+  #divh { left:0; top:313px; width:100%; height:1.5px; background:var(--line); }
+  #floor { left:28px; top:296px; width:412px; height:1.5px; background:#e8e1da; }
+  #parts { left:476px; top:56px; width:270px; }
+  #parts .h { font-size:19px; color:var(--mute); margin-bottom:9px; }
+  .p { height:40px; display:flex; align-items:center; font-size:20px; position:relative; }
+  .av { width:24px; height:24px; border-radius:12px; margin-right:11px; }
+  .p svg.hand { position:absolute; left:auto; right:6px; top:7px; width:26px; height:26px; }
+  #chathead { left:20px; top:323px; font-size:19px; color:var(--mute); }
+  #chatview { left:20px; top:362px; width:722px; height:140px; overflow:hidden;
+              -webkit-mask-image:linear-gradient(to bottom, transparent 0, #000 22px); }
+  #chatlist { position:absolute; left:0; width:100%; }
+  .ln { height:34px; display:flex; align-items:center; font-size:20px; white-space:nowrap; }
+  .ln .who { width:104px; font-weight:700; }
+  .ln.me .who, .ln.me .msg { color:var(--blue); }
+  .ln .note { margin-left:auto; color:var(--mute); font-size:19px; }
+  /* speech callout */
+  #bubble { left:44px; top:128px; width:262px; padding:12px 16px; background:#fffdfb; border:1.5px solid var(--line);
+            border-radius:12px; font-size:20px; line-height:26px; }
+  #bubble b { color:var(--terra); }
+  /* pipeline */
+  .node { position:absolute; background:var(--card); border:1.5px solid var(--line); border-radius:12px; }
+  .meter .t { position:absolute; left:17px; top:15px; font-size:22px; font-weight:700; }
+  .meter .s { position:absolute; left:17px; top:44px; font-size:18px; color:var(--mute); }
+  .meter .bar { position:absolute; left:17px; top:73px; width:120px; height:7px; border-radius:4px; background:var(--track); }
+  .meter .fill { position:absolute; left:0; top:0; height:7px; border-radius:4px; background:var(--idle); }
+  .meter .tick { position:absolute; left:35px; top:-5px; width:1.5px; height:17px; background:#6f6862; }
+  .meter .v { position:absolute; right:17px; top:61px; font-size:24px; font-weight:700; color:var(--mute);
+              font-variant-numeric:tabular-nums; }
+  .mid { text-align:center; }
+  .mid .t { position:absolute; left:0; right:0; font-weight:700; }
+  .mid .s { position:absolute; left:0; right:0; color:var(--mute); white-space:nowrap; }
+  #any { left:812px; top:185px; font-size:18px; color:var(--mute); }
+  #wake { left:984px; top:183px; width:92px; text-align:center; font-size:21px; font-weight:700; }
+  #logged { left:800px; top:492px; width:460px; height:78px; border:1.5px dashed #d9d1c9; border-radius:12px;
+            display:flex; align-items:center; justify-content:center; font-size:19px; color:var(--mute); }
+  #toast { left:800px; top:492px; width:460px; height:78px; border:1.5px solid var(--blue); border-radius:12px;
+           background:#fdfcfb; }
+  #toast .ph { position:absolute; left:18px; top:20px; width:22px; height:36px; border:2px solid var(--blue); border-radius:5px; }
+  #toast .ph:after { content:""; position:absolute; left:7px; bottom:4px; width:4px; height:4px; border-radius:2px; background:var(--blue); }
+  #toast .l1 { position:absolute; left:58px; top:15px; font-size:19px; white-space:nowrap; }
+  #toast .l2 { position:absolute; left:58px; top:44px; font-size:17px; color:var(--mute); white-space:nowrap; }
+  #toast .l2 b { color:var(--ink); font-weight:700; }
+  #toast .now { position:absolute; right:18px; top:16px; font-size:17px; color:var(--mute); }
+  svg { position:absolute; left:0; top:0; overflow:visible; }
+</style></head>
+<body>
+<div id="stage">
+  <div id="cap" class="abs"><div id="capnum">1</div><div id="captext"></div></div>
+  <div id="brand" class="abs">Class Attendance Agent</div>
+
+  <!-- Online class window -->
+  <div id="win" class="card">
+    <div id="winhead" class="abs">
+      <div class="dot" style="left:18px"></div><div class="dot" style="left:36px"></div><div class="dot" style="left:54px"></div>
+      <div id="wintitle" class="abs">Online class</div>
+      <div id="live" class="abs"><span id="clock">0:00</span><span>live</span><span id="livedot"></span></div>
+    </div>
+    <svg width="460" height="300" style="left:0;top:0">
+      <!-- chalkboard -->
+      <rect x="28" y="62" width="296" height="160" rx="5" fill="#2c2925"/>
+      <path d="M54 94 V196 H170" fill="none" stroke="#d9d3cc" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M60 176 C78 152, 92 112, 110 114 C128 116, 136 166, 152 156 C158 152, 162 146, 165 141" fill="none" stroke="#d9d3cc" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M196 104 H292 M196 131 H270 M196 159 H286 M196 187 H250" stroke="#d9d3cc" stroke-width="2.2" stroke-linecap="round"/>
+      <!-- teacher -->
+      <g id="teacher">
+        <path d="M352 297 V231 C352 216, 368 207, 392 207 C416 207, 432 216, 432 231 V297 Z" fill="#3b3732"/>
+        <path d="M390 208 L392 222 L395 208 Z" fill="#fdfcfb"/>
+        <path id="arm" d="M360 226 L330 166" stroke="#3b3732" stroke-width="11" stroke-linecap="round"/>
+        <path id="pointer" d="M329 163 L298 135" stroke="#b9aca0" stroke-width="3.5" stroke-linecap="round"/>
+        <circle id="face" cx="392" cy="175" r="24" fill="#ebe7d6"/>
+        <path d="M368 172 C366 150, 418 148, 416 172 C412 160, 372 160, 368 172 Z" fill="#26231f"/>
+        <g id="calm"><path d="M377 172 H386 M398 172 H407" stroke="#26231f" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="382" cy="178" r="2.3" fill="#26231f"/><circle cx="402" cy="178" r="2.3" fill="#26231f"/>
+          <path d="M385 187 C389 191, 396 191, 399 187" fill="none" stroke="#26231f" stroke-width="2" stroke-linecap="round"/></g>
+        <g id="angry"><path d="M376 168 L387 173 M408 168 L397 173" stroke="#26231f" stroke-width="2.6" stroke-linecap="round"/>
+          <circle cx="382" cy="178" r="2.3" fill="#26231f"/><circle cx="402" cy="178" r="2.3" fill="#26231f"/>
+          <ellipse cx="392" cy="190" rx="5" ry="4" fill="#26231f"/>
+          <path d="M374 128 c-5 -6 5 -9 0 -15 M392 124 c-5 -6 5 -9 0 -15 M410 128 c-5 -6 5 -9 0 -15" fill="none" stroke="#c9bfb6" stroke-width="2" stroke-linecap="round"/></g>
+        <g id="waves" fill="none" stroke="#d3cbc3" stroke-width="2" stroke-linecap="round">
+          <path id="w1" d="M425 164 c5 6 5 16 0 22"/><path id="w2" d="M433 158 c8 9 8 25 0 34"/></g>
+      </g>
+    </svg>
+    <div id="floor" class="abs"></div>
+    <div id="divv" class="abs"></div>
+    <div id="parts" class="abs">
+      <div class="h">Participants</div>
+      <div class="p"><div class="av" style="background:#cfc8bf"></div>Sara K.<svg class="hand" id="h0" viewBox="0 0 26 26"><use href="#handpath"/></svg></div>
+      <div class="p"><div class="av" style="background:#b4afa9"></div>Reza M.<svg class="hand" id="h1" viewBox="0 0 26 26"><use href="#handpath"/></svg></div>
+      <div class="p"><div class="av" style="background:#ddd3c7"></div>Nima T.<svg class="hand" id="h2" viewBox="0 0 26 26"><use href="#handpath"/></svg></div>
+      <div class="p"><div class="av" style="background:#b39c88"></div>Lili A.<svg class="hand" id="h3" viewBox="0 0 26 26"><use href="#handpath"/></svg></div>
+      <div class="p"><div class="av" style="background:#2d5fb3"></div><b style="color:#2d5fb3">You</b>&nbsp;<span style="color:#8a827b">(Ayeen P.)</span></div>
+    </div>
+    <div id="divh" class="abs"></div>
+    <div id="chathead" class="abs">Chat</div>
+    <div id="chatview" class="abs"><div id="chatlist"></div></div>
+    <div id="bubble" class="abs"></div>
+  </div>
+
+  <!-- pipeline -->
+  <svg width="1280" height="600" id="wires">
+    <defs>
+      <g id="handpath"><path d="M8 14 V6.5 a1.6 1.6 0 0 1 3.2 0 V12 M11.2 11 V4.5 a1.6 1.6 0 0 1 3.2 0 V11.5 M14.4 11 V5.5 a1.6 1.6 0 0 1 3.2 0 V12 M17.6 12 V8.5 a1.6 1.6 0 0 1 3.2 0 V15 c0 5 -3 8.5 -7.5 8.5 c-3 0 -4.6 -1.4 -6 -3.4 L4.2 15.6 a1.7 1.7 0 0 1 2.7 -2 L8 15" fill="none" stroke="#24211f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+    </defs>
+    <path id="cA" d="M910 152 C910 188, 930 196, 968 196" fill="none" stroke-width="1.5"/>
+    <path id="cB" d="M1150 152 C1150 188, 1130 196, 1092 196" fill="none" stroke-width="1.5"/>
+    <path id="cC" d="M1030 222 V232" fill="none" stroke-width="1.5"/>
+    <path id="cD" d="M1030 288 V302" fill="none" stroke-width="1.5"/>
+    <path id="cE" d="M990 362 C990 378, 910 370, 910 386" fill="none" stroke-width="1.5"/>
+    <path id="cF" d="M1070 362 C1070 378, 1150 370, 1150 386" fill="none" stroke-width="1.5"/>
+    <polygon id="dia" points="1030,170 1096,196 1030,222 964,196" stroke-width="1.5" stroke-linejoin="round"/>
+  </svg>
+  <div id="any" class="abs">any ≥ 0.3</div>
+  <div id="wake" class="abs">Wake?</div>
+
+  <div id="mA" class="node meter" style="left:800px;top:64px;width:220px;height:88px">
+    <div class="t">MiMo</div><div class="s">audio · last 8 s</div>
+    <div class="bar"><div class="fill"></div><div class="tick"></div></div><div class="v">0.10</div></div>
+  <div id="mB" class="node meter" style="left:1040px;top:64px;width:220px;height:88px">
+    <div class="t">Qwen</div><div class="s">room · last 30 s</div>
+    <div class="bar"><div class="fill"></div><div class="tick"></div></div><div class="v">0.00</div></div>
+
+  <div id="gem" class="node mid" style="left:870px;top:232px;width:320px;height:56px">
+    <div class="t" style="top:7px;font-size:20px">Gemini · transcript</div>
+    <div class="s" style="top:32px;font-size:16px">last 12 s, written on a wake</div></div>
+  <div id="ds" class="node mid" style="left:870px;top:302px;width:320px;height:60px">
+    <div class="t" style="top:8px;font-size:22px">DeepSeek</div>
+    <div class="s" style="top:35px;font-size:17px">decides · sees what it already did</div></div>
+  <div id="oA" class="node mid" style="left:800px;top:386px;width:220px;height:84px">
+    <div class="t" style="top:17px;font-size:22px">Act in class</div>
+    <div class="s" style="top:48px;font-size:18px">chat · hand</div></div>
+  <div id="oB" class="node mid" style="left:1040px;top:386px;width:220px;height:84px">
+    <div class="t" style="top:17px;font-size:22px">Notify phone</div>
+    <div class="s" style="top:48px;font-size:18px">permission: tell</div></div>
+
+  <div id="logged" class="abs">Everything is logged, with the reason</div>
+  <div id="toast" class="abs"><div class="ph"></div>
+    <div class="l1">“Raise your hand if you did the reading”</div>
+    <div class="l2"><b>Why:</b> teacher asked everyone; 3 hands up</div>
+    <div class="now">now</div></div>
+</div>
+<div id="fade"></div>
+
+<script>
+// ---------- timeline ----------
+const FADE = 0.6;
+// Each scene: start (s), dur (s), caption, class clock at scene start (s), teacher line, mood,
+// meters {a,b}: target score when firing (null = idle), fire (scene-local s), gem/ds subtitle, output.
+const SC = [
+ {d:3.0, cap:'Lecture. Two cheap models listen; nothing needs you.', clk:5},
+ {d:4.2, cap:'Called by name. MiMo hears it; DeepSeek types the ID.', clk:19, say:['<b>Ayeen!</b>','Type your student ID.'], angry:1,
+  a:0.97, b:0.10, gem:'“Ayeen! Type your student ID.”', ds:'send_chat("40112345")', out:'A'},
+ {d:4.2, cap:'Hands go up. Qwen sees it; your phone gets a ping.', clk:28, say:['Raise your hand if','you did the reading.'],
+  a:0.22, b:0.92, gem:'“Raise your hand if you did…”', ds:'notify (permission: tell)', out:'B', hands:1},
+ {d:4.2, cap:'Classmates type 1. Qwen sees it; the agent types 1 too.', clk:37, say:["If you're here,",'type 1.'],
+  a:0.24, b:0.90, gem:'“If you\'re here, type 1.”', ds:'send_chat("1")', out:'A'},
+ {d:4.4, cap:'Same request again: it already answered, so it waits.', clk:48, say:['Come on, type 1,','everyone.'],
+  a:0.41, b:0.88, gem:'“Come on, type 1, everyone.”', ds:'already answered this at 0:41', wait:1},
+ {d:4.4, cap:'A new request later is a new event: it answers again.', clk:722, say:['Last check: type 1','if you\'re here.'],
+  a:0.93, b:0.12, gem:'“Last check: type 1 if you\'re here.”', ds:'send_chat("1")', out:'A'},
+];
+let acc = FADE; for (const s of SC) { s.t0 = acc; acc += s.d; }
+const TOTAL = acc + FADE;      // seconds
+window.TOTAL = TOTAL;
+// chat lines: [time (global s), who, text, me, note]
+const T = i => SC[i].t0;
+const CHAT = [
+  [-1, 'Lili A.', 'can you zoom in?'],
+  [T(1)+2.7, 'You', '40112345', 1, 'sent by the agent'],
+  [T(3)+0.5, 'Sara K.', '1'], [T(3)+0.8, 'Reza M.', '1'], [T(3)+1.1, 'Nima T.', '1'],
+  [T(3)+2.75, 'You', '1', 1, 'sent by the agent · 0:41'],
+  [T(4)+0.5, 'Lili A.', '1'], [T(4)+0.9, 'Sara K.', '1'],
+  [T(5)+2.75, 'You', '1', 1, 'sent by the agent · 12:07'],
+];
+// ---------- helpers ----------
+const clamp = (x,a=0,b=1) => Math.max(a, Math.min(b, x));
+const ease = x => { x = clamp(x); return x*x*(3-2*x); };
+// 0..1 window: ramps up over r from a, down over r ending at b
+const win = (t,a,b,r=0.25) => Math.min(ease((t-a)/r), ease((b-t)/r));
+const mix = (c1,c2,k) => { const p=s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16));
+  const A=p(c1),B=p(c2); return 'rgb('+A.map((v,i)=>Math.round(v+(B[i]-v)*k)).join(',')+')'; };
+const $ = id => document.getElementById(id);
+const BLUE='#2d5fb3', LINE='#e2dbd4', CARD='#fdfcfb', FILL='#eef3fb', MUTE='#8a827b', IDLE='#b8a99c', INK='#24211f';
+function node(el, k) { el.style.borderColor = mix(LINE, BLUE, k); el.style.background = mix(CARD, FILL, k);
+  el.style.borderWidth = (1.5 + 0.5*k) + 'px'; }
+function wire(el, k) { el.setAttribute('stroke', mix('#d8d0c8', BLUE, k)); el.setAttribute('stroke-width', 1.5 + 0.7*k); }
+function fmt(s) { s = Math.floor(s); return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); }
+
+// build chat DOM once
+const list = $('chatlist');
+for (const c of CHAT) { const d = document.createElement('div'); d.className = 'ln' + (c[3] ? ' me' : '');
+  d.innerHTML = `<span class="who">${c[1]}</span><span class="msg">${c[2]}</span>` + (c[4] ? `<span class="note">${c[4]}</span>` : '');
+  list.appendChild(d); }
+
+function render(t) {
+  // which scene
+  let i = 0; for (let j = 0; j < SC.length; j++) if (t >= SC[j].t0) i = j;
+  const s = SC[i], lt = t - s.t0, D = s.d;
+  // fade
+  $('fade').style.opacity = Math.max(1 - ease(t / FADE), ease((t - (TOTAL - FADE)) / FADE));
+  // caption: crossfade at scene start
+  $('capnum').textContent = i + 1; $('captext').textContent = s.cap;
+  const capk = i === 0 ? 1 : ease(lt / 0.3); $('cap').style.opacity = capk;
+  // clock
+  $('clock').textContent = fmt(s.clk + lt);
+  // speech bubble
+  const sayk = s.say ? win(lt, 0.15, D - 0.15, 0.25) : 0;
+  const bub = $('bubble'); bub.style.opacity = sayk; bub.innerHTML = s.say ? s.say.join('<br>') : '';
+  bub.style.transform = `translateY(${(1-sayk)*6}px)`;
+  // teacher mood
+  const ang = s.angry ? win(lt, 0.15, D - 0.3, 0.2) : 0;
+  $('face').setAttribute('fill', mix('#ebe7d6', '#e2a27c', ang));
+  $('calm').style.opacity = 1 - ang; $('angry').style.opacity = ang;
+  // speaking waves pulse
+  const ph = (t * 2.2) % 1; $('w1').style.opacity = 0.3 + 0.7*ease(1-Math.abs(ph*2-1)); $('w2').style.opacity = 0.3 + 0.7*ease(1-Math.abs(((ph+0.5)%1)*2-1));
+  // pointer sway
+  const sw = Math.sin(t * 1.3) * 3; $('pointer').setAttribute('transform', `rotate(${sw} 329 163)`); $('arm').setAttribute('transform', `rotate(${sw*0.5} 360 226)`);
+  // hands (scene 3): Sara, Reza, Nima
+  for (let h = 0; h < 4; h++) { const k = s.hands && h < 3 ? win(lt, 0.4 + h*0.2, D - 0.2, 0.2) : 0;
+    const el = $('h'+h); el.style.opacity = k; el.style.transform = `translateY(${(1-k)*5}px)`; }
+  // meters
+  const fire = s.a !== undefined;
+  const baseA = 0.08 + 0.03*Math.sin(t*1.7), baseB = 0.00;
+  const rise = fire ? win(lt, 0.55, D - 0.35, 0.45) : 0;
+  const va = fire ? baseA + (s.a - baseA) * rise : baseA;
+  const vb = fire ? baseB + (s.b - baseB) * rise : baseB;
+  meter('mA', va); meter('mB', vb);
+  // pipeline highlights
+  const kWake = fire ? win(lt, 1.05, D - 0.3) : 0;
+  const kGem  = fire ? win(lt, 1.45, D - 0.3) : 0;
+  const kDs   = fire ? win(lt, 1.9,  D - 0.3) : 0;
+  const kOut  = s.out ? win(lt, 2.4, D - 0.3) : 0;
+  wire($('cA'), va >= 0.3 ? kWake : 0); wire($('cB'), vb >= 0.3 ? kWake : 0);
+  const dia = $('dia'); dia.setAttribute('fill', mix(CARD, FILL, kWake)); dia.setAttribute('stroke', mix('#d8d0c8', BLUE, kWake));
+  wire($('cC'), kGem); node($('gem'), kGem); wire($('cD'), kDs); node($('ds'), kDs);
+  const gs = $('gem').querySelector('.s'); const ds = $('ds').querySelector('.s');
+  setSub(gs, 'last 12 s, written on a wake', s.gem, kGem);
+  setSub(ds, 'decides · sees what it already did', s.ds, kDs);
+  wire($('cE'), s.out === 'A' ? kOut : 0); wire($('cF'), s.out === 'B' ? kOut : 0);
+  node($('oA'), s.out === 'A' ? kOut : 0); node($('oB'), s.out === 'B' ? kOut : 0);
+  // toast (scene 3)
+  const kT = s.out === 'B' ? win(lt, 2.6, D - 0.2, 0.3) : 0;
+  $('toast').style.opacity = kT; $('toast').style.transform = `translateY(${(1-kT)*8}px)`; $('logged').style.opacity = 1 - kT;
+  // chat
+  let off = 0; const rows = list.children;
+  for (let r = 0; r < CHAT.length; r++) { const k = ease((t - CHAT[r][0]) / 0.3); rows[r].style.opacity = k; off += k * 34; }
+  list.style.top = (140 - off) + 'px';
+}
+function setSub(el, idle, active, k) {
+  const show = active && k > 0.5; const txt = show ? active : idle;
+  if (el.textContent !== txt) el.textContent = txt;
+  el.style.color = show ? BLUE : MUTE;
+  el.style.opacity = active ? (k <= 0.5 ? 1 - k*2 : (k-0.5)*2) : 1;
+}
+function meter(id, v) { const el = $(id), on = v >= 0.3;
+  el.querySelector('.fill').style.width = (v * 120) + 'px';
+  el.querySelector('.fill').style.background = on ? BLUE : IDLE;
+  const vv = el.querySelector('.v'); vv.textContent = v.toFixed(2); vv.style.color = on ? BLUE : MUTE;
+  node(el, on ? clamp((v - 0.3) / 0.25) : 0); }
+window.render = render;
+// self-play when opened in a browser (render.py sets window.__RENDER__ to stop this)
+if (!window.__RENDER__) { const st = performance.now(); (function loop(){ render(((performance.now()-st)/1000) % TOTAL); requestAnimationFrame(loop); })(); }
+else render(0);
+</script></body></html>
