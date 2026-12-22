@@ -2,6 +2,18 @@
 import re, collections
 
 
+def fmt_age(now, t):
+    """Relative time from now: '-0s', '-12s', '-95s', '-28m42s', '-1h05m'."""
+    if t is None:
+        return 'before join'
+    dt = max(0, int(round(now - t)))
+    if dt < 120:
+        return '-%ds' % dt
+    if dt < 3600:
+        return '-%dm%02ds' % (dt // 60, dt % 60)
+    return '-%dh%02dm' % (dt // 3600, (dt % 3600) // 60)
+
+
 def short(x, n=40):
     x = re.sub(r'\s+', ' ', x or '').strip()
     return x if len(x) <= n else x[:n - 1] + '…'
@@ -61,7 +73,14 @@ def render(snaps, now, n_ppl, my_status, done):
             if parts:
                 out.append('-%ds: %s' % (int(now - t1), '; '.join(parts)))
     if done:
-        out.append('already done by me: ' + '; '.join(done[-4:]))
+        items = []
+        for d in done[-4:]:
+            if isinstance(d, dict):
+                age = fmt_age(now, d.get('t')) if d.get('t') is not None else d.get('age', '')
+                items.append('%s (%s) %s' % (d.get('time', ''), age, d.get('action', '')))
+            else:
+                items.append(str(d))
+        out.append('already done by me: ' + '; '.join(items))
     return '\n'.join(out)
 
 
@@ -70,4 +89,4 @@ def changed(tl):
 
 
 def for_room(tl):
-    return '\n'.join(l for l in tl.split('\n') if not l.startswith('old chat:'))
+    return '\n'.join(l for l in tl.split('\n') if not l.startswith(('old chat:', 'already done by me:')))

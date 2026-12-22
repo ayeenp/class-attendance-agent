@@ -35,6 +35,7 @@ class LLM:
         self.cost = 0.0
         self.cost_by_role = collections.Counter()
         self.calls = collections.Counter()
+        self.last_decision = None
 
     def _spec(self, role):
         s = self.models[role]
@@ -61,12 +62,23 @@ class LLM:
         self.calls[_role or role] += 1
         return j['choices'][0]['message']
 
-    def _audio(self, b64):
-        if self.audio_format == 'webm':
+    def _audio(self, b64, fmt=None):
+        fmt = fmt or self.audio_format
+        if fmt == 'webm':
             return {'data': b64, 'format': 'webm'}
-        out = subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', 'pipe:0', '-ac', '1', '-ar', '16000', '-f', self.audio_format, 'pipe:1'],
-                             input=base64.b64decode(b64), capture_output=True, timeout=20).stdout
-        return {'data': base64.b64encode(out).decode(), 'format': self.audio_format}
+        cmd = ['ffmpeg', '-loglevel', 'error', '-i', 'pipe:0', '-ac', '1', '-ar', '16000']
+        if fmt == 'ogg':
+            cmd += ['-c:a', 'libopus', '-b:a', '24k', '-f', 'ogg', 'pipe:1']
+        else:
+            cmd += ['-f', fmt, 'pipe:1']
+        try:
+            r = subprocess.run(cmd, input=base64.b64decode(b64), capture_output=True, timeout=20)
+        except FileNotFoundError:
+            raise RuntimeError('ffmpeg not found (needed to convert audio to %s)' % fmt)
+        if r.returncode != 0 or not r.stdout:
+            err = (r.stderr or b'').decode('utf-8', 'replace').strip()[:160]
+            raise RuntimeError('ffmpeg -> %s failed: %s' % (fmt, err or ('exit %d' % r.returncode)))
+        return {'data': base64.b64encode(r.stdout).decode(), 'format': fmt}
 
     @staticmethod
     def transient(e):
@@ -74,9 +86,17 @@ class LLM:
         st = getattr(e, 'status', None)
         return st == 429 or (st or 0) >= 500 or isinstance(e, (requests.Timeout, requests.ConnectionError))
 
-    def _prob(self, role, messages, timeout=8):
-        """One 0-1 number. Retries once (after a short pause on a rate limit or timeout); logs an error only when the
-        retry fails too, so one blip is not an error in the log."""
+    @staticmethod
+    def format_refused(e):
+        """True when the endpoint refused the audio format (e.g. 400 'only mp3/flac/m4a/wav/ogg')."""
+        if getattr(e, 'status', None) != 400:
+            return False
+        s = str(e).lower()
+        return 'audio' in s and any(w in s for w in ('format', 'codec', 'mime', 'unsupported', 'invalid', 'only mp3', 'webm', 'ogg'))
+
+    def _prob(self, role, messages, timeout=8, on_format_refused=None):
+        """One 0-1 number. Retries once (converting refused audio to ogg/opus when on_format_refused is given, or
+        after a short pause on a rate limit or timeout); logs an error only when the retry fails too."""
         last = None
         for attempt in (1, 2):
             try:
@@ -87,6 +107,14 @@ class LLM:
             except Exception as e:
                 last = e
                 if attempt == 1:
+                    if on_format_refused and self.format_refused(e):
+                        self.note('%s refused %s audio, retrying as ogg/opus' % (role, self.audio_format))
+                        try:
+                            messages = on_format_refused()
+                            continue
+                        except Exception as ce:
+                            last = ce
+                            break
                     self.note('%s error %r, retrying' % (role, e))
                 if attempt == 1 and self.transient(e):
                     time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
@@ -94,20 +122,37 @@ class LLM:
         return 0.0
 
     def listen(self, prompt, b64):
-        return self._prob('listener', [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}, {'type': 'input_audio', 'input_audio': self._audio(b64)}]}])
+        make = lambda fmt=None: [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}, {'type': 'input_audio', 'input_audio': self._audio(b64, fmt)}]}]
+        fallback = (lambda: make('ogg')) if self.audio_format != 'ogg' else None
+        return self._prob('listener', make(), on_format_refused=fallback)
 
     def room(self, prompt):
         return self._prob('room', [{'role': 'user', 'content': prompt}])
 
     def transcribe(self, b64, language):
-        try:
-            m = self.chat('transcriber', [{'role': 'user', 'content': [
-                {'type': 'text', 'text': 'Transcribe this %s classroom audio exactly, in its own script. Output only the transcript.' % language},
-                {'type': 'input_audio', 'input_audio': self._audio(b64)}]}], timeout=20, max_tokens=500)
-            return (m.get('content') or '').strip()
-        except Exception as e:
-            self.log('transcriber error %r' % e)
-            return ''
+        prompt = 'Transcribe this %s classroom audio exactly, in its own script. Output only the transcript.' % language
+        make = lambda fmt=None: [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}, {'type': 'input_audio', 'input_audio': self._audio(b64, fmt)}]}]
+        msgs = make()
+        for attempt in (1, 2):
+            try:
+                m = self.chat('transcriber', msgs, timeout=25, max_tokens=500)
+                return (m.get('content') or '').strip()
+            except Exception as e:
+                if attempt == 1 and self.format_refused(e) and self.audio_format != 'ogg':
+                    self.note('transcriber refused %s audio, retrying as ogg/opus' % self.audio_format)
+                    try:
+                        msgs = make('ogg')
+                        continue
+                    except Exception as ce:
+                        self.log('transcriber error %r' % ce)
+                        return ''
+                if attempt == 1 and self.transient(e):
+                    self.note('transcriber error %r, retrying' % e)
+                    time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
+                    continue
+                self.log('transcriber error %r' % e)
+                return ''
+        return ''
 
     def check_key(self, timeout=15):
         """One cheap call that only checks the key. Returns (ok, detail, network_fix). OpenRouter: GET /key; others:
@@ -132,7 +177,24 @@ class LLM:
             pass
         return True, 'accepted by %s' % self.base, None
 
+    @staticmethod
+    def _reasoning(m):
+        """Extract reasoning text from OpenRouter/OpenAI-compatible message fields."""
+        if not isinstance(m, dict):
+            return ''
+        r = m.get('reasoning') or m.get('reasoning_content')
+        if isinstance(r, str) and r.strip():
+            return r.strip()
+        details = m.get('reasoning_details')
+        if isinstance(details, list):
+            parts = [d.get('text') or d.get('summary') or '' for d in details if isinstance(d, dict)]
+            joined = ' '.join(p.strip() for p in parts if p and p.strip())
+            if joined:
+                return joined
+        return ''
+
     def decide(self, system, ctx, tools, raise_errors=False):
+        self.last_decision = None
         fn = [{'type': 'function', 'function': {'name': t['name'], 'description': t['description'],
                'parameters': {'type': 'object', 'properties': t['params'], 'required': t['required']}}} for t in tools]
         msgs = [{'role': 'system', 'content': system}, {'role': 'user', 'content': json.dumps(ctx, ensure_ascii=False)}]
@@ -150,6 +212,13 @@ class LLM:
                     except Exception:
                         calls.append((c['function']['name'], {}))
                 if calls:
+                    self.last_decision = {
+                        'role': role,
+                        'model': self._spec(role)[0],
+                        'reasoning': self._reasoning(m) or None,
+                        'content': (m.get('content') or '').strip() or None,
+                        'calls': [{'tool': n, 'args': a} for n, a in calls],
+                    }
                     return calls
                 self.note('%s returned no tool call, retrying' % role)
             except Exception as e:
@@ -161,4 +230,7 @@ class LLM:
                 elif self.transient(e):
                     time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
         self.log('decider failed after %d attempts (no tool call or errors); nothing was done for this wake' % len([r for r in roles if r]))
-        return [('no_action', {'reason': 'decider failed'})]
+        fail_calls = [('no_action', {'reason': 'decider failed'})]
+        self.last_decision = {'role': None, 'model': None, 'reasoning': None, 'content': None,
+                              'calls': [{'tool': 'no_action', 'args': {'reason': 'decider failed'}}]}
+        return fail_calls

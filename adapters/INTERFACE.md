@@ -82,11 +82,21 @@ Things that matter:
   `caa allow` accepts the action names of every installed adapter (built in and yours) plus `default`.
 - **Toggles check their state first.** `set_hand({up})` must do nothing when the hand is already in that state.
 - Actions without parameters: `params: {}`, `required: []`.
-- Header lines `// @match <regex>` (a regex tested against the class URL; any number of them) and optionally
-  `// @detect <JS expression>` (run in the page; true means this platform, used when no @match fits) make
-  `caa join <link>` pick the adapter by itself. Without a matching @match or @detect, pass `--adapter <name>`.
-  `// @detect-html <regex>` lets `caa doctor` recognise self-hosted servers from the page's HTML; `// @init <file>` names a
-  script (under adapters/) that runs before the page's own scripts, e.g. an audio tap (adobeconnect.js uses both).
+- **Platform detection (URL hints and page signatures).** Self-hosted classroom URLs are often ambiguous
+  (for example, `vc.<university>/<room>` can serve Skyroom at one school and Adobe Connect at another). Declare both
+  URL hints and cheap page signatures in the adapter's header comments (all three directives are repeatable):
+  - `// @match <regex>`: URL hint tested against the class link. `caa` picks by URL **only when the match is unique**
+    across all installed adapters. If zero or more than one adapter matches the URL, `caa` loads the page and falls
+    back to page signatures.
+  - `// @detect <JS expression>`: cheap DOM/script signature evaluated in the loaded page (for example,
+    `document.querySelector('row.user-row, #btn_guest') && /skyroom/i.test(document.documentElement.innerHTML.slice(0, 200000))`).
+    Keep it read-only, fast, and specific enough not to fire on other platforms. Multiple `// @detect` lines are OR-ed.
+  - `// @detect-html <regex>`: cheap HTML signature tested against the raw HTML by `caa doctor` (without launching a
+    browser) and as a fallback against `page.content()`. Multiple `// @detect-html` lines are OR-ed.
+  - `--adapter <name or path>` always overrides auto-detection. When no unique adapter matches, `caa` fails with an
+    error listing every URL hint, page signature, and HTML signature it probed.
+  - `// @init <file>` names a script (under `adapters/`) that runs before the page's own scripts, e.g. an audio tap
+    (`adobeconnect.js` uses this).
   `// @rejoin-after-silence <seconds>` makes the agent re-enter when the class tab has heard nothing from its server over
   a websocket for that long (a dead connection the page does not show); only for platforms whose socket pings every few
   seconds (skyroom.js: 180).

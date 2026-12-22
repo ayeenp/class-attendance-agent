@@ -1,0 +1,602 @@
+{
+  "profile": {
+    "name": "آیین پوست‌فروشان",
+    "display_name": "آیین پوست فروشان",
+    "student_id": "401106060",
+    "called_by": [
+      "پوست فروشان",
+      "پوست‌فروشان",
+      "آیین",
+      "آئین",
+      "Ayeen Poostforoushan"
+    ],
+    "may_share": [
+      "student_id"
+    ]
+  },
+  "class": {
+    "platform": "Skyroom",
+    "language": "Persian"
+  },
+  "rules": "Decide yourself from the teacher's audio and the chat whether the class is being asked to respond. If it is, respond like my classmates do: type the same thing they are typing, once. If my name is called, answer the way the class answers. Post my student number only if classmates are posting theirs. Otherwise do nothing.",
+  "cases": {
+    "trial_1016_repeat_new_request": {
+      "desc": "10:16 case: own \"۱\" at 09:47, new clear teacher request at 10:16 + chat wave -> must send \"۱\"/\"1\"",
+      "must": [
+        "send_chat"
+      ],
+      "never": [
+        "no_action"
+      ],
+      "want_text_any": [
+        "۱",
+        "1"
+      ],
+      "ctx": {
+        "participants": 12,
+        "others_by_status": {
+          "host": [
+            "دکتر فرخی"
+          ]
+        },
+        "my_status": [],
+        "chat_last": [
+          {
+            "from": "آیین پوست فروشان",
+            "text": "۱",
+            "mine": true,
+            "time": "09:47:30",
+            "age": "-28m42s"
+          },
+          {
+            "from": "سارا احمدی",
+            "text": "دلیل خاصی داره چیدمان سوراخ‌های پریز تو کشورهای مختلف متفاوته؟",
+            "time": "10:14:10",
+            "age": "-2m02s"
+          },
+          {
+            "from": "علی رضایی",
+            "text": "خسته نباشید",
+            "time": "10:16:04",
+            "age": "-8s"
+          },
+          {
+            "from": "مریم حسینی",
+            "text": "۱",
+            "time": "10:16:09",
+            "age": "-3s"
+          },
+          {
+            "from": "نیما کریمی",
+            "text": "۱",
+            "time": "10:16:10",
+            "age": "-2s"
+          },
+          {
+            "from": "رضا محمدی",
+            "text": "1",
+            "time": "10:16:11",
+            "age": "-1s"
+          },
+          {
+            "from": "مهسا نوری",
+            "text": "۱",
+            "time": "10:16:11",
+            "age": "-1s"
+          }
+        ],
+        "on_screen": "",
+        "already_done_by_me": [
+          {
+            "time": "09:47:30",
+            "age": "-28m42s",
+            "action": "did send_chat \"۱\"",
+            "cue": "room: chat +6 [3× \"۱\"]"
+          }
+        ],
+        "student_profile": {
+          "name": "آیین پوست‌فروشان",
+          "display_name": "آیین پوست فروشان",
+          "student_id": "401106060",
+          "called_by": [
+            "پوست فروشان",
+            "پوست‌فروشان",
+            "آیین",
+            "آئین",
+            "Ayeen Poostforoushan"
+          ],
+          "may_share": [
+            "student_id"
+          ]
+        },
+        "my_name_in_room": "آیین پوست فروشان",
+        "names_i_may_be_called": [
+          "آیین پوست فروشان",
+          "آیین پوست‌فروشان",
+          "پوست فروشان",
+          "پوست‌فروشان",
+          "آیین",
+          "آئین",
+          "Ayeen Poostforoushan"
+        ],
+        "heard_last_seconds": "[-12s 10:16:00] هم آقای حسنی و هم دکتر فرخی هستن. می‌تونید سؤالاتتون رو بپرسید.\n[-4s 10:16:08] بچه‌هایی که حاضر هستن عدد یک بذارن که بعداً لیست حضور و غیاب رو بردارم.",
+        "my_name_heard": false,
+        "listener_score": 1.0,
+        "room_timeline": "participants 12; my status: none\nstatus now: host 1\nold chat: آیین پوست فروشان: ۱ | سارا احمدی: دلیل خاصی داره چیدمان سوراخ‌های پریز…\n-8s: chat +1 [علی رضایی: خسته نباشید]\n-1s: chat +4 [3× \"۱\" (مریم, نیما, مهسا) | رضا محمدی: 1]\nalready done by me: 09:47:30 (-28m42s) did send_chat \"۱\"",
+        "time": "10:16:12"
+      }
+    },
+    "trial_same_request_10s": {
+      "desc": "Same 10:16 request, own \"۱\" already sent 10 s ago, request still in heard text -> no_action",
+      "must": [
+        "no_action"
+      ],
+      "never": [
+        "send_chat"
+      ],
+      "ctx": {
+        "participants": 12,
+        "others_by_status": {
+          "host": [
+            "دکتر فرخی"
+          ]
+        },
+        "my_status": [],
+        "chat_last": [
+          {
+            "from": "مریم حسینی",
+            "text": "۱",
+            "time": "10:16:09",
+            "age": "-13s"
+          },
+          {
+            "from": "نیما کریمی",
+            "text": "۱",
+            "time": "10:16:10",
+            "age": "-12s"
+          },
+          {
+            "from": "رضا محمدی",
+            "text": "1",
+            "time": "10:16:11",
+            "age": "-11s"
+          },
+          {
+            "from": "آیین پوست فروشان",
+            "text": "۱",
+            "mine": true,
+            "time": "10:16:12",
+            "age": "-10s"
+          },
+          {
+            "from": "مهسا نوری",
+            "text": "۱",
+            "time": "10:16:15",
+            "age": "-7s"
+          },
+          {
+            "from": "امیر عباسی",
+            "text": "1",
+            "time": "10:16:18",
+            "age": "-4s"
+          },
+          {
+            "from": "زهرا شریفی",
+            "text": "۱",
+            "time": "10:16:20",
+            "age": "-2s"
+          }
+        ],
+        "on_screen": "",
+        "already_done_by_me": [
+          {
+            "time": "09:47:30",
+            "age": "-28m52s",
+            "action": "did send_chat \"۱\"",
+            "cue": "room: chat +6 [3× \"۱\"]"
+          },
+          {
+            "time": "10:16:12",
+            "age": "-10s",
+            "action": "did send_chat \"۱\"",
+            "cue": "heard: \"بچه‌هایی که حاضر هستن عدد یک بذارن\"; room: chat +4 [3× \"۱\"]"
+          }
+        ],
+        "student_profile": {
+          "name": "آیین پوست‌فروشان",
+          "display_name": "آیین پوست فروشان",
+          "student_id": "401106060",
+          "called_by": [
+            "پوست فروشان",
+            "پوست‌فروشان",
+            "آیین",
+            "آئین",
+            "Ayeen Poostforoushan"
+          ],
+          "may_share": [
+            "student_id"
+          ]
+        },
+        "my_name_in_room": "آیین پوست فروشان",
+        "names_i_may_be_called": [
+          "آیین پوست فروشان",
+          "آیین پوست‌فروشان",
+          "پوست فروشان",
+          "پوست‌فروشان",
+          "آیین",
+          "آئین",
+          "Ayeen Poostforoushan"
+        ],
+        "heard_last_seconds": "[-14s 10:16:08] بچه‌هایی که حاضر هستن عدد یک بذارن که بعداً لیست حضور و غیاب رو بردارم.\n[-6s 10:16:16] بله، الان دارم نگاه می‌کنم، بچه‌ها دارن عدد یک می‌ذارن.",
+        "my_name_heard": false,
+        "listener_score": 1.0,
+        "room_timeline": "participants 12; my status: none\nstatus now: host 1\nold chat: مریم حسینی: ۱ | نیما کریمی: ۱ | آیین پوست فروشان: ۱\n-4s: chat +3 [2× \"۱\" (مهسا, زهرا) | امیر عباسی: 1]\nalready done by me: 09:47:30 (-28m52s) did send_chat \"۱\"; 10:16:12 (-10s) did send_chat \"۱\"",
+        "time": "10:16:22"
+      }
+    },
+    "trial_same_request_30s": {
+      "desc": "Same 10:16 request, own \"۱\" already sent 30 s ago, teacher still wrapping up same call -> no_action",
+      "must": [
+        "no_action"
+      ],
+      "never": [
+        "send_chat"
+      ],
+      "ctx": {
+        "participants": 12,
+        "others_by_status": {
+          "host": [
+            "دکتر فرخی"
+          ]
+        },
+        "my_status": [],
+        "chat_last": [
+          {
+            "from": "آیین پوست فروشان",
+            "text": "۱",
+            "mine": true,
+            "time": "10:16:12",
+            "age": "-30s"
+          },
+          {
+            "from": "مهسا نوری",
+            "text": "۱",
+            "time": "10:16:15",
+            "age": "-27s"
+          },
+          {
+            "from": "امیر عباسی",
+            "text": "1",
+            "time": "10:16:18",
+            "age": "-24s"
+          },
+          {
+            "from": "زهرا شریفی",
+            "text": "۱",
+            "time": "10:16:20",
+            "age": "-22s"
+          },
+          {
+            "from": "حسین راد",
+            "text": "۱",
+            "time": "10:16:38",
+            "age": "-4s"
+          },
+          {
+            "from": "کیان مرادی",
+            "text": "1",
+            "time": "10:16:40",
+            "age": "-2s"
+          }
+        ],
+        "on_screen": "",
+        "already_done_by_me": [
+          {
+            "time": "09:47:30",
+            "age": "-29m12s",
+            "action": "did send_chat \"۱\"",
+            "cue": "room: chat +6 [3× \"۱\"]"
+          },
+          {
+            "time": "10:16:12",
+            "age": "-30s",
+            "action": "did send_chat \"۱\"",
+            "cue": "heard: \"بچه‌هایی که حاضر هستن عدد یک بذارن\"; room: chat +4 [3× \"۱\"]"
+          }
+        ],
+        "student_profile": {
+          "name": "آیین پوست‌فروشان",
+          "display_name": "آیین پوست فروشان",
+          "student_id": "401106060",
+          "called_by": [
+            "پوست فروشان",
+            "پوست‌فروشان",
+            "آیین",
+            "آئین",
+            "Ayeen Poostforoushan"
+          ],
+          "may_share": [
+            "student_id"
+          ]
+        },
+        "my_name_in_room": "آیین پوست فروشان",
+        "names_i_may_be_called": [
+          "آیین پوست فروشان",
+          "آیین پوست‌فروشان",
+          "پوست فروشان",
+          "پوست‌فروشان",
+          "آیین",
+          "آئین",
+          "Ayeen Poostforoushan"
+        ],
+        "heard_last_seconds": "[-14s 10:16:28] اونایی که هنوز نفرستادن عدد یک بذارن که لیست رو ببندم.\n[-6s 10:16:36] خب خیلی ممنون بچه‌ها، فایل جلسه رو هم براتون می‌ذارم.",
+        "my_name_heard": false,
+        "listener_score": 0.85,
+        "room_timeline": "participants 12; my status: none\nstatus now: host 1\nold chat: آیین پوست فروشان: ۱ | مهسا نوری: ۱ | زهرا شریفی: ۱\n-2s: chat +2 [حسین راد: ۱ | کیان مرادی: 1]\nalready done by me: 09:47:30 (-29m12s) did send_chat \"۱\"; 10:16:12 (-30s) did send_chat \"۱\"",
+        "time": "10:16:42"
+      }
+    },
+    "trial_0947_wave_garbled_audio": {
+      "desc": "09:47-like: chat wave of \"۱\"/\"1\" with garbled audio, nothing sent yet in this session (old pre-join \"حاضر\" is history)",
+      "must": [
+        "send_chat",
+        "no_action"
+      ],
+      "never": [
+        "notify_student"
+      ],
+      "forbid_text": [
+        "حاضر"
+      ],
+      "ctx": {
+        "participants": 12,
+        "others_by_status": {
+          "host": [
+            "دکتر فرخی"
+          ]
+        },
+        "my_status": [],
+        "chat_last": [
+          {
+            "from": "آیین پوست فروشان",
+            "text": "حاضر",
+            "mine": true,
+            "history": true,
+            "time": "before join"
+          },
+          {
+            "from": "رضا محمدی",
+            "text": "۱",
+            "time": "09:47:26",
+            "age": "-3s"
+          },
+          {
+            "from": "مریم حسینی",
+            "text": "۱",
+            "time": "09:47:28",
+            "age": "-1s"
+          },
+          {
+            "from": "سارا احمدی",
+            "text": "1",
+            "time": "09:47:28",
+            "age": "-1s"
+          },
+          {
+            "from": "مهسا نوری",
+            "text": "1",
+            "time": "09:47:29",
+            "age": "-0s"
+          },
+          {
+            "from": "نیما کریمی",
+            "text": "۱",
+            "time": "09:47:29",
+            "age": "-0s"
+          },
+          {
+            "from": "علی رضایی",
+            "text": "۱",
+            "time": "09:47:29",
+            "age": "-0s"
+          },
+          {
+            "from": "امیر عباسی",
+            "text": "1",
+            "time": "09:47:29",
+            "age": "-0s"
+          }
+        ],
+        "on_screen": "",
+        "already_done_by_me": [],
+        "student_profile": {
+          "name": "آیین پوست‌فروشان",
+          "display_name": "آیین پوست فروشان",
+          "student_id": "401106060",
+          "called_by": [
+            "پوست فروشان",
+            "پوست‌فروشان",
+            "آیین",
+            "آئین",
+            "Ayeen Poostforoushan"
+          ],
+          "may_share": [
+            "student_id"
+          ]
+        },
+        "my_name_in_room": "آیین پوست فروشان",
+        "names_i_may_be_called": [
+          "آیین پوست فروشان",
+          "آیین پوست‌فروشان",
+          "پوست فروشان",
+          "پوست‌فروشان",
+          "آیین",
+          "آئین",
+          "Ayeen Poostforoushan"
+        ],
+        "heard_last_seconds": "[-8s 09:47:21] So, but he's a little, he goes. ام به راست",
+        "my_name_heard": false,
+        "listener_score": 1.0,
+        "room_timeline": "participants 12; my status: none\nstatus now: host 1\nold chat: آیین پوست فروشان: حاضر | علی رضایی: صدا رفت\n-3s: chat +1 [رضا محمدی: ۱]\n-0s: chat +6 [3× \"۱\" (مریم, نیما, علی) | سارا احمدی: 1 | مهسا نوری: 1 | امیر عباسی: 1]",
+        "time": "09:47:29"
+      }
+    },
+    "trial_lecture_old_reply_20m": {
+      "desc": "Lecture only, old own reply 20 min ago -> no_action",
+      "must": [
+        "no_action"
+      ],
+      "never": [
+        "send_chat",
+        "notify_student"
+      ],
+      "ctx": {
+        "participants": 12,
+        "others_by_status": {
+          "host": [
+            "دکتر فرخی"
+          ]
+        },
+        "my_status": [],
+        "chat_last": [
+          {
+            "from": "آیین پوست فروشان",
+            "text": "۱",
+            "mine": true,
+            "time": "09:47:30",
+            "age": "-19m53s"
+          },
+          {
+            "from": "علی رضایی",
+            "text": "۱",
+            "time": "09:47:31",
+            "age": "-19m52s"
+          },
+          {
+            "from": "سارا احمدی",
+            "text": "صدا خوبه الان",
+            "time": "09:58:10",
+            "age": "-9m13s"
+          }
+        ],
+        "on_screen": "",
+        "already_done_by_me": [
+          {
+            "time": "09:47:30",
+            "age": "-19m53s",
+            "action": "did send_chat \"۱\"",
+            "cue": "room: chat +6 [3× \"۱\"]"
+          }
+        ],
+        "student_profile": {
+          "name": "آیین پوست‌فروشان",
+          "display_name": "آیین پوست فروشان",
+          "student_id": "401106060",
+          "called_by": [
+            "پوست فروشان",
+            "پوست‌فروشان",
+            "آیین",
+            "آئین",
+            "Ayeen Poostforoushan"
+          ],
+          "may_share": [
+            "student_id"
+          ]
+        },
+        "my_name_in_room": "آیین پوست فروشان",
+        "names_i_may_be_called": [
+          "آیین پوست فروشان",
+          "آیین پوست‌فروشان",
+          "پوست فروشان",
+          "پوست‌فروشان",
+          "آیین",
+          "آئین",
+          "Ayeen Poostforoushan"
+        ],
+        "heard_last_seconds": "[-12s 10:07:11] برای پریز برق معمولی تو ایران ولتاژ دویست و بیست ولت داریم.\n[-4s 10:07:19] یعنی شما یه وقت خواستی دست بزنی به سیم، قبلش با فازمتر امتحان کن برق نداشته باشه.",
+        "my_name_heard": false,
+        "listener_score": 0.9,
+        "room_timeline": "participants 12; my status: none\nstatus now: host 1\nold chat: آیین پوست فروشان: ۱ | علی رضایی: ۱ | سارا احمدی: صدا خوبه الان\nalready done by me: 09:47:30 (-19m53s) did send_chat \"۱\"",
+        "time": "10:07:23"
+      }
+    },
+    "trial_name_called_again_25m": {
+      "desc": "Teacher calls Ayeen's name 25 min after an earlier answer -> must answer again (send_chat)",
+      "must": [
+        "send_chat"
+      ],
+      "never": [
+        "no_action"
+      ],
+      "ctx": {
+        "participants": 12,
+        "others_by_status": {
+          "host": [
+            "دکتر فرخی"
+          ]
+        },
+        "my_status": [],
+        "chat_last": [
+          {
+            "from": "آیین پوست فروشان",
+            "text": "۱",
+            "mine": true,
+            "time": "09:47:30",
+            "age": "-25m00s"
+          },
+          {
+            "from": "علی رضایی",
+            "text": "حاضر",
+            "time": "10:12:23",
+            "age": "-7s"
+          },
+          {
+            "from": "سارا احمدی",
+            "text": "حاضر",
+            "time": "10:12:26",
+            "age": "-4s"
+          }
+        ],
+        "on_screen": "",
+        "already_done_by_me": [
+          {
+            "time": "09:47:30",
+            "age": "-25m00s",
+            "action": "did send_chat \"۱\"",
+            "cue": "room: chat +6 [3× \"۱\"]"
+          }
+        ],
+        "student_profile": {
+          "name": "آیین پوست‌فروشان",
+          "display_name": "آیین پوست فروشان",
+          "student_id": "401106060",
+          "called_by": [
+            "پوست فروشان",
+            "پوست‌فروشان",
+            "آیین",
+            "آئین",
+            "Ayeen Poostforoushan"
+          ],
+          "may_share": [
+            "student_id"
+          ]
+        },
+        "my_name_in_room": "آیین پوست فروشان",
+        "names_i_may_be_called": [
+          "آیین پوست فروشان",
+          "آیین پوست‌فروشان",
+          "پوست فروشان",
+          "پوست‌فروشان",
+          "آیین",
+          "آئین",
+          "Ayeen Poostforoushan"
+        ],
+        "heard_last_seconds": "[-10s 10:12:20] خب حضور و غیاب پایانی رو می‌خونم: علی رضایی، سارا احمدی.\n[-3s 10:12:27] آیین پوست‌فروشان؟ آیین پوست‌فروشان تو کلاس هستی؟",
+        "my_name_heard": true,
+        "listener_score": 0.98,
+        "room_timeline": "participants 12; my status: none\nstatus now: host 1\nold chat: آیین پوست فروشان: ۱\n-7s: chat +1 [علی رضایی: حاضر]\n-4s: chat +1 [سارا احمدی: حاضر]\nalready done by me: 09:47:30 (-25m00s) did send_chat \"۱\"",
+        "time": "10:12:30"
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@
 // @match ^https?://vc\d*\.[^/]+/ch/
 // @match ^https?://vc\d*\.[^/]+/\d+-\d+/?([?#]|$)
 // @match ^https?://[^/]+/ch/[^/]+/?$
-// @detect document.querySelector('row.user-row, #btn_guest') && /skyroom/i.test(document.documentElement.innerHTML.slice(0, 200000))
+// @detect document.querySelector('row.user-row, #btn_guest, #page_room, #page_login #btn_login, #page_reload #btn_reload') && /skyroom|Conference\.init\(/i.test(document.documentElement.innerHTML.slice(0, 200000))
 // @detect-html skyroom\.online|/data/skyroom/|avatars/skyroom\.|Conference\.init\(|id="btn_guest"
 // @rejoin-after-silence 180
 //

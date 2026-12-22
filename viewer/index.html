@@ -74,14 +74,14 @@ function line(e){
  const g=GROUP[e.kind];if(!g||!on.has(g))return '';
  let b='';
  if(e.kind==='speech')b=bidi(e.text);
- else if(e.kind==='chat'){const d=dirOf(e.text);b=`<div dir="${d}"><bdi class="who ${e.mine?'mine':''}">${bidiHtml(e.from,dirOf(e.from))}</bdi>: <bdi>${bidiHtml(e.text,d)}</bdi></div>`}
+ else if(e.kind==='chat'){const d=dirOf(e.text);b=`<div dir="${d}">${e.history?'<span class="tag">history</span>':''}<bdi class="who ${e.mine?'mine':''}">${bidiHtml(e.from,dirOf(e.from))}</bdi>: <bdi>${bidiHtml(e.text,d)}</bdi></div>`}
  else if(e.kind==='status')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${e.change==='on'?'→':'✕'} ${esc(e.status)}</span>`;
  else if(e.kind==='presence')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${esc(e.change)}</span>`;
  else if(e.kind==='screen')b=`<span class="tag">On screen</span>${bidi(e.text)}`;
  else if(e.kind==='join')b=`<span class="tag">${esc({opening:'Opening the class',joining:'Entering',queued:'Waiting for the teacher',needs_sign_in:'Needs your sign-in',in_room:'In the room',error:'Could not join'}[e.state]||e.state)}</span><span class="sub">${esc(e.platform||'')}${e.error?' · '+bidi(e.error):''}</span>`;
  else if(e.kind==='wake')b=`<span class="tag">Woke ${Math.round(e.score*100)}% · ${esc(e.by)}</span><div class="sub">${bidi(e.heard)}</div>`;
  else if(e.kind==='skip')b=`<span class="tag">Not asked · ${e.reason==='cooldown'?'waiting after a wake':'same cue as '+esc(e.same_as)} · ${Math.round(e.score*100)}%</span>`;
- else if(e.kind==='decision')b=`<span class="tag">Decided</span>${(e.calls||[]).map(c=>esc(c.tool)+(c.tool==='no_action'?'':' '+bidi(JSON.stringify(c.args)))).join(', ')}${e.reason?`<div class="sub">${bidi(e.reason)}</div>`:''}`;
+ else if(e.kind==='decision'){const why=e.reason||e.reasoning||'';b=`<span class="tag">Decided</span>${(e.calls||[]).map(c=>esc(c.tool)+(c.tool==='no_action'?'':' '+bidi(JSON.stringify(c.args)))).join(', ')}${why?`<div class="sub">${bidi(why)}</div>`:''}`}
  else if(e.kind==='action'){const oc=e.outcome||'done';b=`<div class="box"><span class="tag">${{done:'Did',noop:'Nothing to do',failed:'Failed'}[oc]||oc}</span><b>${bidi(e.summary.replace(/^(did|no-op:|failed:) /,''))}</b> <span class="sub">${esc(typeof e.result==='string'?e.result:JSON.stringify(e.result))}</span></div>`}
  else if(e.kind==='suggestion')b=`<div class="box"><span class="tag">Asked you</span>${bidi(e.summary.replace(/^suggested /,'would '))}</div>`;
  else if(e.kind==='notify'){if(e.about&&e.about!=='you')b=`<span class="tag">Notified</span><span class="sub">${esc(e.title)}${e.delivered?'':' (not delivered)'}</span>`;else b=`<div class="box"><span class="tag">Told you${e.delivered===false?' (not delivered)':''}</span>${bidi(e.body)}</div>`}

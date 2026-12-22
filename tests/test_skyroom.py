@@ -159,6 +159,32 @@ def main():
     chats = [e for e in ev if e['kind'] == 'chat']
     check('agent: the namesake\'s chat is not logged as mine', any(e['text'] == 'سلام استاد' and e['mine'] is False for e in chats), chats)
     check('agent: no errors', not [e for e in ev if e['kind'] == 'error'], [e for e in ev if e['kind'] == 'error'])
+
+    # 7. chat already on screen at (re)join is history: own old message is marked history, not in already_done_by_me or report
+    browser_mod.PROFILE = tempfile.mkdtemp(prefix='caa-skyroom-profile-')
+    cfg3 = json.loads(json.dumps(cfg)); cfg3['class']['url'] = base + 'rejoin_hist/'
+    cfg3['log']['dir'] = tempfile.mkdtemp(prefix='caa-skyroom-')
+    a = Agent(cfg3)
+    a.llm.listen = a.llm.room = lambda *x, **k: 0.0
+    a.llm.transcribe = lambda *x, **k: ''
+    a.llm.chat = lambda *x, **k: {'content': ''}
+    a.end = time.time() + 40
+    a.run()
+    ev = read(a.ev.dir)
+    chats = [e for e in ev if e['kind'] == 'chat']
+    hazer = [e for e in chats if e['text'] == 'حاضر']
+    qadimi = [e for e in chats if e['text'] == 'قدیمی']
+    live_new = [e for e in chats if e['text'] == 'سلام مجدد']
+    rep_js = json.load(open(os.path.join(a.ev.dir, 'report.json'), encoding='utf-8'))
+    rep_md = open(os.path.join(a.ev.dir, 'report.md'), encoding='utf-8').read()
+    check('rejoin_hist: rejoined once', a.n['rejoins'] == 1, a.n['rejoins'])
+    check('rejoin_hist: old own "حاضر" at join marked history', bool(hazer) and all(e.get('history') is True for e in hazer), hazer)
+    check('rejoin_hist: replayed own "قدیمی" at rejoin marked history', bool(qadimi) and all(e.get('history') is True for e in qadimi), qadimi)
+    check('rejoin_hist: new post-rejoin chat is live (not history)', bool(live_new) and all(not e.get('history') for e in live_new), live_new)
+    check('rejoin_hist: old own messages never added to already_done_by_me', a.done == [], a.done)
+    check('rejoin_hist: report what_the_agent_did is empty (no replayed own msg)', rep_js['what_the_agent_did'] == [] and rep_js['actions'] == 0, rep_js['what_the_agent_did'])
+    check('rejoin_hist: report.md does not list "حاضر" as an agent action', 'حاضر' not in rep_md and 'قدیمی' not in rep_md, rep_md)
+    check('rejoin_hist: no errors', not [e for e in ev if e['kind'] == 'error'], [e for e in ev if e['kind'] == 'error'])
     srv.shutdown()
     print('ALL PASS' if ok else 'SOME FAILED')
     return 0 if ok else 1

@@ -84,6 +84,12 @@ def main():
         new_n = Notifier({'urls': ['json://127.0.0.1:%d/?+X-Caa-Token=%s' % (port, new)]}, lambda m: None, lambda m: None)
         check('after rotation the old secret is refused', old_n.send('a', 'old') is False and len(got) == 2, len(got))
         check('after rotation the new secret works', new_n.send('a', 'new') is True and len(got) == 3, len(got))
+        # 4b. action notification with one-line Why (teacher quote + decider reasoning) arrives intact
+        why_body = 'I did: send_chat "۱".\nWhy: teacher said "بچه\u200cهایی که حاضر هستن عدد یک بذارن" | New 10:16 attendance request.'
+        check('action notice with Why delivered through relay', new_n.send('Class agent', why_body) is True and len(got) == 4, len(got))
+        if len(got) >= 4:
+            txt4 = got[-1]['body']['message']['parts'][0]['value']
+            check('relay preserves one-line Why and Persian quote', 'Why: teacher said "بچه\u200cهایی که حاضر هستن عدد یک بذارن"' in txt4 and 'New 10:16 attendance request.' in txt4, txt4)
         # 5. the log has no secret and no message text
         logf.flush(); time.sleep(0.2)
         log = open(os.path.join(d, 'relay.log')).read()
