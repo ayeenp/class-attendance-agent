@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>ورود به کلاس آنلاین</title></head>
+<!-- Fake join page of an Iranian BigBlueButton provider (own panel, no Greenlight): a name box and a «ورود» button. -->
+<body>
+<header><a href="#">ورود</a> <a href="#">ثبت نام</a></header>
+<h2>ورود مهمان به کلاس</h2>
+<div><input type="text" id="fullname" placeholder="نام و نام خانوادگی"></div>
+<div><button id="go" type="button">ورود به کلاس</button></div>
+<script>
+document.getElementById('go').onclick = () => {
+  const n = document.getElementById('fullname').value.trim(); if (!n) return;
+  localStorage.setItem('bbbGuestName', n);
+  location.href = '/html5client/?sessionToken=pv27token&v=27';
+};
+</script></body></html>

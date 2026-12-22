@@ -29,7 +29,7 @@ yourself. Never do anything visible in a class (post, raise a hand, react) witho
    checks the key with one cheap call, tests the models (the listener accepts audio, the decider calls tools), the
    browser it will use, that the link answers and which adapter handles it, and sends one test notification (ask the
    user whether it arrived).
-6. **Platform.** `caa adapter list`. Skyroom and Adobe Connect are built in: the class link is all they need. They enter
+6. **Platform.** `caa adapter list`. Skyroom, Adobe Connect and BigBlueButton are built in: the class link is all they need. They enter
    as a guest under `--display-name` (that is the name the class will see). To see the room as the agent will, with
    the user's OK (they appear in the participant list): `caa --json adapter test --url "<link>" --join` (shows
    `me_as_shown` and the participants). Otherwise:
@@ -44,7 +44,8 @@ yourself. Never do anything visible in a class (post, raise a hand, react) witho
      live tab (read-only, follow adapters/INTERFACE.md), delete its `caa-template` line, and run
      `caa --json adapter test --url "<link>"` until `ok` is true (participants found, `me_found`; `hints` says what is
      missing; audio is reported separately in `audio_ok` / `audio_hints`).
-   - A page that looks like a built-in platform but is not recognised: `caa setup --adapter skyroom` (or `--adapter <path>`).
+   - A page that looks like a built-in platform but is not recognised: `caa setup --adapter skyroom` (or `bigbluebutton`, e.g. for a
+     provider's own BigBlueButton join page, or `--adapter <path>`).
    - Test each action only after telling the user exactly what will appear in class and getting their OK.
 7. **Run:** `caa join "<link>" --until 14:30 --class-name "<course>"`, then `caa status`, `caa events --follow`, and after
    class `caa report`. Logs: `~/.class-attendance-agent/logs/` (docs/LOGS.md).

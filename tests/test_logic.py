@@ -1,5 +1,6 @@
 """Offline checks of the agent's own logic (no browser, no models): adapter result outcomes, skipping a cue already
-handled without ever skipping the student's own name, one notification per thing on screen, end-time parsing.
+handled without ever skipping the student's own name, one notification per thing on screen, end-time parsing, and
+join results a helper reports (refused entry, a room without audio).
 Run: python tests/test_logic.py"""
 import os, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,5 +65,29 @@ for bad in ('0m', 'banana', '0'):
         parse_until(bad); check('%s rejected' % bad, False)
     except ConfigError:
         check('%s rejected' % bad, True)
+
+# join helpers that report a refused entry or a room without audio (BigBlueButton)
+import class_attendance_agent.agent as agent_mod
+class FakeBrowser:
+    def __init__(self, result):
+        self.result, self.platform, self.title, self.mode, self.url = result, {'name': 'bigbluebutton'}, '', 'launch', 'http://x/'
+    def open(self):
+        return self.result
+real_browser = agent_mod.Browser
+for result, want in (('platform bigbluebutton, failed: Guest denied of joining the session.', 'error'),
+                     ('platform bigbluebutton, joined (no audio: the room offers only the microphone)', None)):
+    agent_mod.Browser = lambda c, log, on_state=None, r=result: FakeBrowser(r)
+    b = Agent(dict(cfg, log={'dir': tempfile.mkdtemp(prefix='caa-logic-')}))
+    got = []
+    b.send = lambda title, body, about, got=got: got.append((about, body)) or True
+    b.end = time.time() - 1          # no class loop: only the join result is handled
+    b._run()
+    if want == 'error':
+        check('refused entry ends the session with an error', b.join_state == 'error' and b.ended_by == 'error', (b.join_state, b.ended_by))
+        check('refused entry tells the student once, with the reason', len(got) == 1 and 'Guest denied' in got[0][1], got)
+    else:
+        check('room without audio is not an error', b.join_state != 'error', b.join_state)
+        check('room without audio tells the student once', len(got) == 1 and 'cannot hear' in got[0][1], got)
+agent_mod.Browser = real_browser
 print('ALL PASS' if ok else 'SOME FAILED')
 sys.exit(0 if ok else 1)

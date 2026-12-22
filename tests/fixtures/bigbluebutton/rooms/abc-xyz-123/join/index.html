@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>Greenlight</title>
+<meta name="description" content="Greenlight is a simple front-end for your BigBlueButton open-source web conferencing server.">
+</head>
+<!-- Fake Greenlight v3 room join page (structure of app/javascript/components/rooms/room/join/JoinCard.jsx), in Persian. -->
+<body>
+<div class="card">
+  <h1>کلاس مدار ۲</h1>
+  <p>شما برای پیوستن به جلسه دعوت شده‌اید</p>
+  <div id="footer">
+    <form id="f">
+      <div class="mb-2"><label class="small mb-0" for="joinFormName">نام</label>
+        <input class="form-control" id="joinFormName" type="text" placeholder="نام خود را وارد کنید" autofocus></div>
+      <div class="form-check"><input type="checkbox" id="consentCheck" class="form-check-input">
+        <label for="consentCheck" class="text-muted">من متوجه هستم که این جلسه ممکن است ضبط شود.</label></div>
+      <button type="submit" class="btn btn-brand join-meeting-btn mt-3 d-block float-end">پیوستن به جلسه</button>
+    </form>
+  </div>
+</div>
+<script>
+document.getElementById('f').onsubmit = e => {
+  e.preventDefault();
+  const n = document.getElementById('joinFormName').value.trim();
+  if (!n || !document.getElementById('consentCheck').checked) return;
+  localStorage.setItem('bbbGuestName', n);
+  document.getElementById('footer').innerHTML = '<div><h5>جلسه هنوز شروع نشده است</h5><p>با شروع جلسه، به طور خودکار به آن خواهید پیوست.</p></div>';
+  setTimeout(() => { location.href = '/html5client/?sessionToken=gl3token'; }, 5000);   // the moderator starts the meeting
+};
+</script></body></html>

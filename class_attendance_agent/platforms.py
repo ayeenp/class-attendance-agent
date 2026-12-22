@@ -6,7 +6,7 @@
 Dropping a new <name>.js with these lines into adapters/ (built in) or ~/.class-attendance-agent/adapters/ (your own,
 kept out of the git checkout; `caa adapter new` writes there) makes it a supported platform; no Python change needed.
 A user adapter with the same name as a built-in one replaces it.
-Platforms with a join helper below can also enter the room by themselves (Skyroom, Adobe Connect)."""
+Platforms with a join helper below can also enter the room by themselves (Skyroom, Adobe Connect, BigBlueButton)."""
 import os, re, time
 
 ADAPTERS = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'adapters'))
@@ -275,4 +275,157 @@ def join_adobeconnect(page, name, log, timeout_s=1800, state=None):
     return 'timeout'
 
 
-JOIN = {'skyroom': join_skyroom, 'adobeconnect': join_adobeconnect}
+BBB_CLIENT = """() => { const v = e => !!(e && (e.offsetParent || e.getClientRects().length));
+  const q = s => [...document.querySelectorAll(s)]; const one = s => q(s).find(v) || null;
+  const t = ((document.body && document.body.innerText) || '').slice(0, 4000);
+  const modal = one('[data-test="audioModal"], [data-test="audioModalOptions"]');
+  const remote = document.querySelector('#remote-media');
+  return { users: q('[data-test="userListItem"], [data-test="userListItemCurrent"]').filter(v).length,
+    chat: !!one('#message-input'), modal: !!modal,
+    listen: !!one('[data-test="listenOnlyBtn"]'), mic: !!one('[data-test="microphoneBtn"]'),
+    audio: !!one('[data-test="leaveListenOnly"], [data-test="leaveAudio"]') || !!(remote && remote.srcObject),
+    joinAudio: !!one('[data-test="joinAudio"]'),
+    guest: !!one('[data-test="guestMessage"]'), ended: !!one('[data-test="meetingEndedModal"]'),
+    error: (one('[data-test="errorScreenMessage"]') || {}).innerText || '',
+    password: !!one('input[type=password]'), text: t }; }"""
+BBB_LOBBY = re.compile(r'wait for a moderator|waiting queue|waiting for approval|guest lobby|has not started yet|'
+                       r"hasn't started yet|automatically join|منتظر بمانید تا مدیر|صف انتظار|اتاق انتظار|هنوز شروع نشده|"
+                       r'به طور خودکار به آن خواهید پیوست|منتظر (شروع|تایید|تأیید)', re.I)
+BBB_DENIED = re.compile(r'guest denied|denied of joining|removed from the session|session has ended|session ended|'
+                        r'session does not exist|meeting not found|has already been forcibly ended|maximum number of participants|'
+                        r'مهمان از پیوستن به جلسه خودداری|از جلسه حذف شده|جلسه پایان یافت|جلسه وجود ندارد|جلسه پیدا نشد|'
+                        r'به حداکثر تعداد مجاز', re.I)
+BBB_SIGNIN = re.compile(r'must be signed in|sign in to join|برای پیوستن به این اتاق باید وارد|باید وارد حساب', re.I)
+BBB_JOIN_BTN = re.compile(r'^\s*(join( meeting| session| room| now)?|enter( room| class)?|start|ورود( به (کلاس|جلسه|اتاق))?|'
+                          r'پیوستن( به (جلسه|کلاس|اتاق))?|شرکت در (کلاس|جلسه)|ورود به عنوان مهمان)\s*$', re.I)
+BBB_NOT_BTN = re.compile(r'sign ?in|log ?in|sign ?up|register|ثبت ?نام|حساب|رمز|microphone|camera|webcam|share|'
+                         r'میکروفون|دوربین|وبکم|اشتراک', re.I)
+
+
+def join_bigbluebutton(page, name, log, timeout_s=1800, state=None):
+    """Guest entry on BigBlueButton: Greenlight v3 rooms (/rooms/<id>/join), Greenlight v2 rooms (/b/<id>), an
+    Iranian provider's or university's own join page (a name box and a "ورود"/"پیوستن"/"Join" button) and direct
+    client links (/html5client/..., /bigbluebutton/api/join?...). Types the guest name, ticks the recording notice when
+    the room requires it, waits while the meeting has not started or a moderator has to let guests in, then picks
+    "Listen only" in the audio dialog. Never the microphone, the camera or screen sharing: a room that offers only the
+    microphone is entered without audio (logged). Login-only rooms: the student signs in once in the opened window.
+    Returns 'joined', 'joined (no audio: ...)', 'failed: <reason>' (denied, ended, removed) or 'timeout'."""
+    t0 = time.time(); said = set(); in_room_since = None; asked_audio = False
+    def say(k, m):
+        if k not in said:
+            said.add(k); log(m)
+    def first_visible(sel):
+        loc = page.locator(sel)
+        for i in range(min(loc.count(), 20)):
+            if loc.nth(i).is_visible():
+                return loc.nth(i)
+        return None
+    def fill_name(box):
+        if box.is_disabled() or box.input_value():
+            return False
+        if not name:
+            say('noname', 'BigBlueButton: no name to enter as guest (caa setup --display-name ...)'); return False
+        box.fill(name); say('name', 'BigBlueButton: typed guest name ' + name); return True
+    while time.time() - t0 < timeout_s:
+        try:
+            st = page.evaluate(BBB_CLIENT)
+            # 1. inside the client
+            client = 'html5client' in page.url or st['guest']
+            if st['ended'] or st['error'] or (client and BBB_DENIED.search(st['text']) and not st['users']):
+                why = (st['error'] or next((m.group(0) for m in [BBB_DENIED.search(st['text'])] if m), 'the session ended')).strip()[:160]
+                log('BigBlueButton: cannot enter: ' + why)
+                return 'failed: ' + why
+            if st['modal']:
+                if st['listen']:
+                    first_visible('[data-test="listenOnlyBtn"]').click(); say('listen', 'BigBlueButton: chose "Listen only" (never the microphone)')
+                    time.sleep(2); continue
+                if st['mic']:   # only the microphone is offered: close the dialog, stay without audio
+                    close = first_visible('[data-test="audioModal"] [data-test="closeModal"], [data-test="closeModal"], '
+                                          '[data-test="audioModal"] button[aria-label="Close"], [data-test="audioModal"] button[aria-label="بستن"]')
+                    if close:
+                        close.click()
+                    else:
+                        page.keyboard.press('Escape')
+                    log('BigBlueButton: this room offers only the microphone for audio, which the agent never uses; '
+                        'entered without class audio (chat and participants only)')
+                    return 'joined (no audio: the room offers only the microphone)'
+                time.sleep(1); continue
+            if st['guest'] or (not (st['users'] or st['chat']) and BBB_LOBBY.search(st['text'])
+                               and not page.locator('#joinFormName, input[name$="[join_name]"]').count()):
+                say('lobby', 'BigBlueButton: waiting for the meeting to start or a moderator to let guests in')
+                if state:
+                    state('queued')
+                time.sleep(3); continue
+            if st['users'] or st['chat']:
+                in_room_since = in_room_since or time.time()
+                if st['audio']:
+                    return 'joined'
+                if st['joinAudio'] and not asked_audio and time.time() - in_room_since > 6:
+                    asked_audio = True   # the dialog was closed or never shown: open it once to pick Listen only
+                    first_visible('[data-test="joinAudio"]').click(); say('joinaudio', 'BigBlueButton: opened the audio dialog')
+                    time.sleep(2); continue
+                if time.time() - in_room_since > 25:
+                    log('BigBlueButton: in the room, but no audio connected (no listen-only option appeared)')
+                    return 'joined (no audio connected)'
+                time.sleep(1); continue
+            if client:   # the client is still loading: never type into or press anything else there
+                time.sleep(2); continue
+            # 2. Greenlight v3: /rooms/<id>/join
+            gl = first_visible('#joinFormName')
+            if gl:
+                if page.locator('#joinFormAccessCode:visible, input[name=access_code]:visible').count() and \
+                        not page.locator('#joinFormAccessCode, input[name=access_code]').first.input_value():
+                    say('code', 'BigBlueButton: this room asks for an access code. Type it once in the opened window; '
+                                'the agent then joins by itself')
+                    if state:
+                        state('needs_sign_in')
+                    time.sleep(3); continue
+                fill_name(gl)
+                consent = first_visible('#consentCheck, input[type=checkbox][id*=consent i], input[type=checkbox][name=consent]')
+                if consent and not consent.is_checked():
+                    consent.check(); say('consent', 'BigBlueButton: ticked the room\'s recording notice (required to join)')
+                btn = first_visible('.join-meeting-btn, form button[type=submit]')
+                if btn and btn.is_enabled():
+                    btn.click(); say('join', 'BigBlueButton: pressed Join Meeting'); time.sleep(4); continue
+                time.sleep(2); continue
+            # 3. Greenlight v2: /b/<id>
+            g2 = first_visible('input[name$="[join_name]"]')
+            if g2:
+                fill_name(g2)
+                btn = first_visible('#room-join, button.join-form, form button[type=submit], form input[type=submit]')
+                if btn:
+                    btn.click(); say('join', 'BigBlueButton: pressed Join'); time.sleep(4); continue
+                g2.press('Enter'); time.sleep(4); continue
+            # 4. a sign-in page (Greenlight, Moodle, a provider's panel): the student signs in once
+            if st['password'] or BBB_SIGNIN.search(st['text']):
+                say('acct', 'BigBlueButton: this room asks for an account (no guest entry). Sign in yourself in the opened '
+                            'window once; the session is kept in the browser profile')
+                if state:
+                    state('needs_sign_in')
+                time.sleep(3); continue
+            # 5. a provider's or university's own join page: an empty name box and a Join / ورود / پیوستن button
+            box = first_visible('input[type=text]:not([readonly]), input:not([type]):not([readonly])')
+            if box and fill_name(box):
+                time.sleep(0.5)
+            btn, label, best = None, '', 0
+            for el in page.locator('button, input[type=submit], input[type=button], a[role=button], [role=button]').all()[:80]:
+                try:
+                    if not el.is_visible():
+                        continue
+                    t = (el.inner_text() or el.get_attribute('value') or '').strip()
+                except Exception:
+                    continue
+                if t and len(t) < 40 and BBB_JOIN_BTN.search(t) and not BBB_NOT_BTN.search(t):
+                    score = 2 if re.search(r'کلاس|جلسه|اتاق|مهمان|meeting|session|room|class', t, re.I) else 1   # "ورود" alone may be a login
+                    if score > best:
+                        btn, label, best = el, t, score
+            if btn and (not box or box.input_value()):
+                btn.click(); say('generic', 'BigBlueButton: pressed "%s" on the join page' % label)
+                time.sleep(4); continue
+        except Exception as e:
+            say('err' + type(e).__name__, 'BigBlueButton join: %r' % e)
+        time.sleep(3)
+    return 'timeout'
+
+
+JOIN = {'skyroom': join_skyroom, 'adobeconnect': join_adobeconnect, 'bigbluebutton': join_bigbluebutton}
