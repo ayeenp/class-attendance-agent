@@ -74,7 +74,7 @@ function line(e){
  const g=GROUP[e.kind];if(!g||!on.has(g))return '';
  let b='';
  if(e.kind==='speech')b=bidi(e.text);
- else if(e.kind==='chat'){const d=dirOf(e.text);b=`<div dir="${d}"><bdi class="who ${e.mine?'mine':''}">${bidiHtml(e.from,dirOf(e.from))}</bdi>: <bdi>${bidiHtml(e.text,d)}</bdi></div>`}
+ else if(e.kind==='chat'){const d=dirOf(e.text);b=`<div dir="${d}">${e.history?'<span class="tag">history</span>':''}<bdi class="who ${e.mine?'mine':''}">${bidiHtml(e.from,dirOf(e.from))}</bdi>: <bdi>${bidiHtml(e.text,d)}</bdi></div>`}
  else if(e.kind==='status')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${e.change==='on'?'→':'✕'} ${esc(e.status)}</span>`;
  else if(e.kind==='presence')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${esc(e.change)}</span>`;
  else if(e.kind==='screen')b=`<span class="tag">On screen</span>${bidi(e.text)}`;

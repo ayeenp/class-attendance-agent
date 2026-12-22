@@ -118,6 +118,25 @@ def similar(a, b):
     return contained(ga, gb) >= 0.8 and contained(gb, ga) >= 0.8
 
 
+def align_chat(old_tuples, old_meta, cur_tuples, now, is_baseline=False):
+    """Align the current visible chat slice against the previous tick so existing messages keep their
+    timestamps and history flags. On a (re)join baseline tick, any message already on screen that was
+    not already seen live in this session is marked history=True (t=None)."""
+    overlap = 0
+    for k in range(min(len(old_tuples), len(cur_tuples)), 0, -1):
+        if old_tuples[-k:] == cur_tuples[:k]:
+            overlap = k
+            break
+    meta = list(old_meta[-overlap:]) if overlap else []
+    added = []
+    for f, tx, m in cur_tuples[overlap:]:
+        entry = {'from': f, 'text': tx, 'mine': bool(m),
+                 't': None if is_baseline else now, 'history': bool(is_baseline)}
+        meta.append(entry)
+        added.append(entry)
+    return meta, added
+
+
 class Agent:
     def __init__(self, cfg, session_id=None):
         self.cfg = cfg
@@ -155,7 +174,8 @@ class Agent:
         self.heard = {}               # chunk start ms -> transcript (shared by the live transcript and wakes)
         self.n = collections.Counter()
         self.adapter_actions = []
-        self.prev_chat, self.prev_status, self.prev_notes = [], {}, ''
+        self.prev_chat, self.chat_seen, self.chat_baseline = [], [], True
+        self.prev_status, self.prev_notes = {}, ''
         self.last_room = 0          # when the room check last ran
         self.me_seen = False
         self.marked = None          # the adapter marks my own row (self / me); None until the first state
@@ -319,6 +339,8 @@ class Agent:
                     self.adapter_actions = self.browser.actions()
                 if self.join_state != 'in_room':
                     self.set_state('in_room', detail=opened)
+                if self.chat_baseline:
+                    self.capture_chat_baseline(d)
                 new = d.get('c') or []
                 if not new:
                     time.sleep(1); continue
@@ -357,6 +379,7 @@ class Agent:
         """Open the class again and re-enter, waiting up to class.join_timeout_min (never past the end time). With an
         end time it keeps trying until then; without one, a rejoin that times out ends the session."""
         self.n['rejoins'] += 1; self.last_rejoin = time.time(); self.dropped_since = None
+        self.chat_baseline = True; self.snaps.clear()
         self.set_state('rejoining', detail=why)
         limit = float(self.cfg['class'].get('join_timeout_min', 30)) * 60
         if self.end:
@@ -464,10 +487,33 @@ class Agent:
             self.send('Class: same name', 'Someone else in the class is shown as "%s", like your name "%s". %s; the teacher may still '
                       'mix you up.' % (n, hit, how), 'you')
 
-    def room_events(self, st, chat3, notes, mine_row):
-        for f, t, m in TL.new_msgs(self.prev_chat, chat3):
-            self.ev.emit('chat', 'CHAT %s%s: %s' % (f, ' (me)' if m else '', t[:120]), quiet=True, **{'from': f, 'text': t, 'mine': bool(m)})
+    def capture_chat_baseline(self, d):
+        """Snapshot chat already on screen the moment we enter (or re-enter) the room so pre-existing
+        messages are marked as history immediately, before waiting ~8 s for the first audio chunk."""
+        st = d.get('state') or {}
+        ppl = st.get('participants') or []
+        marked = st.get('me') is not None or any('self' in p for p in ppl)
+        if self.marked is None or marked != self.marked:
+            self.marked = marked
+        me = self.resolve_me(st, ppl, marked)
+        chat3 = [(m.get('from', ''), m.get('text', ''), self.chat_mine(m, me, ppl, marked)) for m in (st.get('chat') or [])][-15:]
+        now = time.time()
+        self.chat_seen, added = align_chat(self.prev_chat, self.chat_seen, chat3, now, is_baseline=True)
+        self.chat_baseline = False
         self.prev_chat = chat3
+        for e in added:
+            self.ev.emit('chat', 'CHAT %s%s (history): %s' % (e['from'], ' (me)' if e['mine'] else '', e['text'][:120]),
+                         quiet=True, **{'from': e['from'], 'text': e['text'], 'mine': e['mine'], 'history': True})
+
+    def room_events(self, st, chat3, notes, mine_row, now=None):
+        now = time.time() if now is None else now
+        self.chat_seen, added = align_chat(self.prev_chat, self.chat_seen, chat3, now, is_baseline=self.chat_baseline)
+        self.chat_baseline = False
+        self.prev_chat = chat3
+        for e in added:
+            extra = {'history': True} if e['history'] else {}
+            self.ev.emit('chat', 'CHAT %s%s%s: %s' % (e['from'], ' (me)' if e['mine'] else '', ' (history)' if e['history'] else '', e['text'][:120]),
+                         quiet=True, **{'from': e['from'], 'text': e['text'], 'mine': e['mine'], **extra})
         cur = {}
         for p in st.get('participants') or []:   # keyed by (name, mine): a namesake is another person
             cur[(p.get('name', ''), bool(mine_row(p)))] = set(p.get('status') or [])
@@ -505,8 +551,8 @@ class Agent:
             self.identity_check(st, ppl, me, marked)
         except Exception as e:
             self.ev.emit('error', 'ERROR identity check %r' % e, where='identity', message=repr(e))
-        self.room_events(st, chat3, notes, mine_row)
         now = time.time()
+        self.room_events(st, chat3, notes, mine_row, now)
         tags = collections.defaultdict(set)
         for p in ppl:
             if not mine_row(p):
@@ -525,7 +571,10 @@ class Agent:
                 self.tpool.submit(self.live_transcript, c)
         loud = [c for c in new if c.get('level', 1) >= self.min_level]
         S = {'participants': len(ppl), 'others_by_status': {k: sorted(v)[:8] for k, v in tags.items() if v}, 'my_status': mine,
-             'chat_last': [dict({'from': a, 'text': b}, **({'mine': True} if m else {})) for a, b, m in chat3[-8:]],
+             'chat_last': [dict({'from': e['from'], 'text': e['text']},
+                                **({'mine': True} if e['mine'] else {}),
+                                **({'history': True, 'time': 'before join'} if e['history'] else {}))
+                           for e in self.chat_seen[-8:]],
              'on_screen': notes, 'already_done_by_me': self.done[-5:]}
         if self.namesakes:
             S['namesakes_in_room'] = sorted(self.namesakes)[:6]

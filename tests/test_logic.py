@@ -5,7 +5,8 @@ Run: python tests/test_logic.py"""
 import os, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from class_attendance_agent.agent import Agent, parse_until, ConfigError, grams, masked_profile
+from class_attendance_agent.agent import Agent, parse_until, ConfigError, grams, masked_profile, align_chat
+from class_attendance_agent import report as report_mod
 
 ok = True
 def check(name, cond, got=None):
@@ -115,5 +116,26 @@ for result, want in (('platform bigbluebutton, failed: Guest denied of joining t
         check('room without audio is not an error', b.join_state != 'error', b.join_state)
         check('room without audio tells the student once', len(got) == 1 and 'cannot hear' in got[0][1], got)
 agent_mod.Browser = real_browser
+# Fix 2: join/rejoin chat history alignment and report isolation
+m0, add0 = align_chat([], [], [('علی', '۱', False), ('سارا کریمی', 'حاضر', True)], 1000.0, is_baseline=True)
+check('baseline marks all initial chat as history', len(m0) == 2 and all(x['history'] and x['t'] is None for x in m0) and len(add0) == 2, m0)
+m1, add1 = align_chat([('علی', '۱', False), ('سارا کریمی', 'حاضر', True)], m0,
+                      [('علی', '۱', False), ('سارا کریمی', 'حاضر', True), ('استاد', 'شروع می‌کنیم', False)], 1010.0, is_baseline=False)
+check('live tick keeps history flags and stamps only new chat', m1[1]['history'] is True and m1[2]['history'] is False and m1[2]['t'] == 1010.0 and len(add1) == 1, m1)
+# Report summary prompt must not feed history own messages as agent actions
+d_rep = tempfile.mkdtemp(prefix='caa-rep-')
+cfg_rep = dict(cfg, log={'dir': d_rep, 'transcript': 'off', 'summary': True})
+ag_r = Agent(cfg_rep)
+ag_r.ev.emit('session_start', 'START', class_={}, me='سارا کریمی')
+ag_r.ev.emit('chat', 'CHAT سارا کریمی (me) (history): حاضر', quiet=True, **{'from': 'سارا کریمی', 'text': 'حاضر', 'mine': True, 'history': True})
+ag_r.ev.emit('chat', 'CHAT علی: سلام', quiet=True, **{'from': 'علی', 'text': 'سلام', 'mine': False})
+ag_r.ev.emit('speech', 'HEARD درس امروز', quiet=True, text='درس امروز', start=time.time(), end=time.time() + 8)
+captured_prompts = []
+ag_r.llm.chat = lambda role, msgs, **kw: captured_prompts.append(msgs) or {'content': '## What was taught\n- Topic'}
+rep_out = report_mod.build(ag_r.ev, ag_r.llm, cfg_rep, 'Persian', 'سارا کریمی', joined=True)
+check('report ignores history chat in chat_messages count', rep_out['chat_messages'] == 1, rep_out['chat_messages'])
+check('report what_the_agent_did excludes history own chat', rep_out['what_the_agent_did'] == [], rep_out['what_the_agent_did'])
+check('report summary prompt excludes history own chat', captured_prompts and 'حاضر' not in captured_prompts[0][1]['content'] and 'سلام' in captured_prompts[0][1]['content'], captured_prompts)
+
 print('ALL PASS' if ok else 'SOME FAILED')
 sys.exit(0 if ok else 1)

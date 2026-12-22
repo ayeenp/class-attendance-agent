@@ -38,7 +38,7 @@ const NOFIELD = room === 'noname' || room === 'rename';
 window.__fake = { room, joins: [], renames: [], chat: [] };
 document.getElementById('nickname').value = LS.getItem('nickname') || '';
 if (!LS.getItem(key('first'))) LS.setItem(key('first'), Date.now());
-const opensAt = +LS.getItem(key('first')) + (['drop', 'noname', 'rename'].includes(room) ? 0 : 3000);
+const opensAt = +LS.getItem(key('first')) + (['drop', 'rejoin_hist', 'noname', 'rename'].includes(room) ? 0 : 3000);
 const MY_ID = 89185;
 let users = [];
 
@@ -111,6 +111,18 @@ function enter(nick, unnamed) {
   show('page_room');
   post(users[0], 'سلام بچه‌ها');
   if (room === 'samename') post(users[2], 'سلام استاد');
+  if (room === 'rejoin_hist') {
+    // Replayed chat history from an earlier session, including the student's own prior message
+    post(users[1], '۱');
+    post(users.find(u => u.mine), 'حاضر');
+    if (!LS.getItem(key('dropped'))) {
+      setTimeout(() => { LS.setItem(key('dropped'), '1'); show('page_reload'); }, 6000);
+    } else {
+      // After rejoin: replay an older own message too, then 7 s later a genuinely new live classmate message
+      post(users.find(u => u.mine), 'قدیمی');
+      setTimeout(() => post(users[1], 'سلام مجدد'), 7000);
+    }
+  }
   if (room === 'noname' && unnamed) setTimeout(nameDialog, 1200);   // no saved nickname: Skyroom asks inside the room
   if (room === 'drop' && !LS.getItem(key('dropped'))) {
     setTimeout(() => { LS.setItem(key('dropped'), '1'); show('page_reload'); }, 6000);
