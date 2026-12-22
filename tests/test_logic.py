@@ -5,7 +5,7 @@ Run: python tests/test_logic.py"""
 import os, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from class_attendance_agent.agent import Agent, parse_until, ConfigError, grams, masked_profile, align_chat
+from class_attendance_agent.agent import Agent, parse_until, ConfigError, grams, masked_profile, align_chat, fmt_chat_item, fmt_done_list, fmt_heard_clips
 from class_attendance_agent import report as report_mod
 
 ok = True
@@ -136,6 +136,38 @@ rep_out = report_mod.build(ag_r.ev, ag_r.llm, cfg_rep, 'Persian', 'سارا کر
 check('report ignores history chat in chat_messages count', rep_out['chat_messages'] == 1, rep_out['chat_messages'])
 check('report what_the_agent_did excludes history own chat', rep_out['what_the_agent_did'] == [], rep_out['what_the_agent_did'])
 check('report summary prompt excludes history own chat', captured_prompts and 'حاضر' not in captured_prompts[0][1]['content'] and 'سلام' in captured_prompts[0][1]['content'], captured_prompts)
+
+# Fix 1: repeat handling by decider (no 'already in chat' block, 15s anti-double-post guard, timestamps in ctx)
+class ActBrowser:
+    def __init__(self):
+        self.acts = []
+    def act(self, name, args, ctx):
+        self.acts.append((name, dict(args))); return 'typed'
+ag1 = Agent(dict(cfg, log={'dir': tempfile.mkdtemp(prefix='caa-fix1-')}))
+ag1.send = lambda *x: True
+ag1.adapter_actions = [{'name': 'send_chat', 'description': 'Type in chat.', 'params': {'text': {'type': 'string'}}, 'required': ['text']}]
+ag1.browser = ActBrowser()
+old_chat = [('سارا کریمی', '۱', True), ('علی', '۱', False)]
+# Old own "۱" is STILL visible in chat -> execute() MUST NOT block it!
+ag1.execute('send_chat', {'text': '۱'}, 'سارا کریمی', old_chat, 'بچه‌هایی که حاضر هستن عدد یک بذارن', cue='heard: "عدد یک بذارن"')
+check('execute allows same text even when already in chat', ag1.browser.acts == [('send_chat', {'text': '۱'})], ag1.browser.acts)
+# Racing second wake within 15s -> blocked by tiny anti-double-post guard
+ag1.execute('send_chat', {'text': '۱'}, 'سارا کریمی', old_chat, 'بچه‌هایی که حاضر هستن عدد یک بذارن')
+check('15s anti-double-post guard blocks racing duplicate', len(ag1.browser.acts) == 1, ag1.browser.acts)
+# Once > 15s have passed -> allowed again (decider owns repeat decisions across events)
+for k in list(ag1.last):
+    ag1.last[k] -= 20
+ag1.execute('send_chat', {'text': '۱'}, 'سارا کریمی', old_chat, 'دوباره عدد یک بذارن')
+check('after 15s same text is allowed again', len(ag1.browser.acts) == 2, ag1.browser.acts)
+# Timestamps on heard_last_seconds, chat_last, and already_done_by_me
+now_t = 1797921972.0
+ht = fmt_heard_clips([{'t': (now_t - 12) * 1000}, {'t': (now_t - 4) * 1000}], ['جمله اول', 'عدد یک بذارن'], now_t)
+check('heard_last_seconds carries -Ns and clock', '-12s ' in ht and '-4s ' in ht and 'عدد یک بذارن' in ht, ht)
+ci_live = fmt_chat_item({'from': 'علی', 'text': '۱', 'mine': False, 't': now_t - 12, 'history': False}, now_t)
+ci_hist = fmt_chat_item({'from': 'سارا', 'text': 'حاضر', 'mine': True, 't': None, 'history': True}, now_t)
+check('chat_last carries clock + relative age for live and before join for history', ci_live.get('age') == '-12s' and ':' in ci_live.get('time', '') and ci_hist.get('history') is True and ci_hist.get('time') == 'before join', (ci_live, ci_hist))
+dl = fmt_done_list(ag1.done, time.time())
+check('already_done_by_me carries time, age, action and cue', dl and all(k in dl[0] for k in ('time', 'age', 'action', 'cue')) and 'عدد یک' in dl[0]['cue'], dl)
 
 print('ALL PASS' if ok else 'SOME FAILED')
 sys.exit(0 if ok else 1)

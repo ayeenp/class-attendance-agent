@@ -137,6 +137,49 @@ def align_chat(old_tuples, old_meta, cur_tuples, now, is_baseline=False):
     return meta, added
 
 
+def fmt_chat_item(e, now):
+    """Format one tracked chat entry for listener/decider context with clock + relative time (or history marker)."""
+    d = {'from': e['from'], 'text': e['text']}
+    if e.get('mine'):
+        d['mine'] = True
+    if e.get('history'):
+        d['history'] = True
+        d['time'] = 'before join'
+    elif e.get('t') is not None:
+        d['time'] = time.strftime('%H:%M:%S', time.localtime(e['t']))
+        d['age'] = TL.fmt_age(now, e['t'])
+    return d
+
+
+def fmt_done_list(done, now, limit=6):
+    """Format own session actions with clock time, relative age, action summary and the cue answered."""
+    out = []
+    for d in done[-limit:]:
+        if isinstance(d, dict):
+            item = {'time': d.get('time', ''), 'age': TL.fmt_age(now, d.get('t')), 'action': d.get('action', '')}
+            if d.get('cue'):
+                item['cue'] = d['cue']
+            out.append(item)
+        else:
+            out.append(d)
+    return out
+
+
+def fmt_heard_clips(clips, texts, now):
+    """Stamp each transcribed 8 s audio clip with relative (-Ns) and clock (HH:MM:SS) time."""
+    lines = []
+    for c, txt in zip(clips, texts):
+        if not txt:
+            continue
+        raw_t = c.get('t')
+        if raw_t:
+            ts = raw_t / 1000.0 if raw_t > 1e11 else float(raw_t)
+        else:
+            ts = now
+        lines.append('[%s %s] %s' % (TL.fmt_age(now, ts), time.strftime('%H:%M:%S', time.localtime(ts)), txt))
+    return '\n'.join(lines)
+
+
 class Agent:
     def __init__(self, cfg, session_id=None):
         self.cfg = cfg
@@ -571,11 +614,8 @@ class Agent:
                 self.tpool.submit(self.live_transcript, c)
         loud = [c for c in new if c.get('level', 1) >= self.min_level]
         S = {'participants': len(ppl), 'others_by_status': {k: sorted(v)[:8] for k, v in tags.items() if v}, 'my_status': mine,
-             'chat_last': [dict({'from': e['from'], 'text': e['text']},
-                                **({'mine': True} if e['mine'] else {}),
-                                **({'history': True, 'time': 'before join'} if e['history'] else {}))
-                           for e in self.chat_seen[-8:]],
-             'on_screen': notes, 'already_done_by_me': self.done[-5:]}
+             'chat_last': [fmt_chat_item(e, now) for e in self.chat_seen[-8:]],
+             'on_screen': notes, 'already_done_by_me': fmt_done_list(self.done, now, limit=6)}
         if self.namesakes:
             S['namesakes_in_room'] = sorted(self.namesakes)[:6]
         fa = self.pool.submit(self.llm.listen, prompts.listener(self.cfg, S), loud[-1]['b64']) if loud else None
@@ -635,8 +675,10 @@ class Agent:
     def wake(self, S, tl, me, chat, p, by):
         w = list(self.wins)   # windows start every ~4 s and last 8 s: take the newest and the one 8 s before it (no overlap)
         clips = [x for x in ([w[-3]] if len(w) >= 3 else []) + w[-1:] if x.get('level', 1) >= self.min_level]
-        heard = ' '.join(x for x in self.pool.map(self.transcribe, clips) if x)
+        texts = list(self.pool.map(self.transcribe, clips))
+        heard = ' '.join(x for x in texts if x)
         now = time.time()
+        heard_timed = fmt_heard_clips(clips, texts, now)
         changes = [re.sub(r'^-\d+s:', '', l) for l in tl.split('\n') if re.match(r'^-\d+s:', l)]
         cue, skip = self.repeat_of(heard, changes, now)
         if skip:
@@ -649,18 +691,27 @@ class Agent:
             self.handled.append(cue)
         self.n['wakes'] += 1
         ctx = dict(S)
-        ctx.update(student_profile=self.cfg.get('profile'), my_name_in_room=me, names_i_may_be_called=self.names, heard_last_seconds=heard,
+        ctx['chat_last'] = [fmt_chat_item(e, now) for e in self.chat_seen[-8:]]
+        ctx['already_done_by_me'] = fmt_done_list(self.done, now, limit=6)
+        ctx.update(student_profile=self.cfg.get('profile'), my_name_in_room=me, names_i_may_be_called=self.names,
+                   heard_last_seconds=heard_timed,
                    my_name_heard=cue['named'] and self.name_hit(heard), listener_score=round(p, 2),
-                   room_timeline=tl, time=time.strftime('%H:%M:%S'))
+                   room_timeline=tl, time=time.strftime('%H:%M:%S', time.localtime(now)))
         self.ev.emit('wake', 'WAKE %.2f (%s) | heard: %s' % (p, by, heard[-200:]), score=round(p, 2), by=by, heard=heard,
                      name_heard=bool(ctx['my_name_heard']), timeline=tl)
         calls = self.llm.decide(prompts.decider(self.cfg), ctx, self.tools())
         self.ev.emit('decision', 'DECIDED %s' % calls, calls=[{'tool': n, 'args': a} for n, a in calls],
                      reason=next((a.get('reason') for n, a in calls if n == 'no_action' and isinstance(a, dict)), None))
         cue['nothing'] = all(n == 'no_action' for n, _ in calls)
+        cue_parts = []
+        if heard:
+            cue_parts.append('heard: "%s"' % TL.short(heard, 100))
+        if changes:
+            cue_parts.append('room: %s' % TL.short('; '.join(c.strip() for c in changes[-2:]), 100))
+        cue_summary = '; '.join(cue_parts)
         acted = False
         for name, args in calls:
-            acted = self.execute(name, args if isinstance(args, dict) else {}, me, chat, heard, S.get('on_screen') or '') or acted
+            acted = self.execute(name, args if isinstance(args, dict) else {}, me, chat, heard, S.get('on_screen') or '', cue=cue_summary) or acted
         return acted
 
     @staticmethod
@@ -681,8 +732,11 @@ class Agent:
             return 'failed', t or 'no result'
         return 'done', t
 
-    def execute(self, name, args, me, chat, heard, on_screen=''):
-        hm = time.strftime('%H:%M')
+    def execute(self, name, args, me, chat, heard, on_screen='', cue=''):
+        now = time.time()
+        hms = time.strftime('%H:%M:%S', time.localtime(now))
+        def record_done(action_text):
+            self.done.append({'t': now, 'time': hms, 'action': action_text, 'cue': cue or (TL.short(heard, 100) if heard else '')})
         if name == 'no_action':
             return False
         if name == 'notify_student':
@@ -697,7 +751,7 @@ class Agent:
                                  text='skipped notify: already told the student at %s about what is still on screen' % time.strftime('%H:%M:%S', time.localtime(t0)))
                     return True
             self.told.append((time.time(), on_screen, g))
-            self.send('Class needs you', body, 'you'); self.done.append(hm + ' told the student: ' + body[:70]); return True
+            self.send('Class needs you', body, 'you'); record_done('told the student: ' + body[:70]); return True
         spec = next((a for a in self.adapter_actions if a['name'] == name), None)
         if not spec:
             self.ev.emit('error', where='decider', message='unknown action ' + name); return False
@@ -709,18 +763,18 @@ class Agent:
                          result='missing or empty: ' + ', '.join(missing), summary='failed: ' + desc, heard=heard)
             self.n['actions_failed'] += 1
             return False
+        # Tiny anti-double-post guard only (two wakes racing on the exact same action within 15 s).
+        # Repeat handling across separate teacher requests belongs to the decider (using timestamps), not code.
         key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
-        if time.time() - self.last.get(key, 0) < 90:
-            self.ev.emit('note', quiet=True, text='skipped repeat of ' + key); return True
-        if txt and any(m and b.strip() == txt for a, b, m in chat):
-            self.ev.emit('note', quiet=True, text='skipped, already in chat: ' + txt); return True
-        self.last[key] = time.time()
+        if now - self.last.get(key, 0) < 15:
+            self.ev.emit('note', quiet=True, text='skipped double-post within 15s: ' + key); return True
+        self.last[key] = now
         p = self.perm(name)
         if p == 'off':
             return False
         if p != 'auto':
             body = 'I would %s. Heard: "%s"' % (desc, heard[-160:])
-            self.done.append(hm + ' suggested ' + desc)
+            record_done('suggested ' + desc)
             self.ev.emit('suggestion', 'SUGGEST ' + desc, action=name, args=args, summary='suggested ' + desc, heard=heard)
             self.send('Class: you may want to act', body, 'suggestion'); return True
         try:
@@ -731,11 +785,11 @@ class Agent:
         if oc == 'done':
             if name == 'send_chat' and txt:
                 self.sent[txt] = time.time()
-            self.n['actions'] += 1; self.done.append(hm + ' did ' + desc); summary = 'did ' + desc
+            self.n['actions'] += 1; record_done('did ' + desc); summary = 'did ' + desc
         elif oc == 'noop':
-            self.n['actions_noop'] += 1; self.done.append(hm + ' %s: %s' % (name, text)); summary = 'no-op: %s (%s)' % (desc, text)
+            self.n['actions_noop'] += 1; record_done('%s: %s' % (name, text)); summary = 'no-op: %s (%s)' % (desc, text)
         else:
-            self.n['actions_failed'] += 1; self.done.append(hm + ' tried %s, failed: %s' % (desc, text)); summary = 'failed: %s (%s)' % (desc, text)
+            self.n['actions_failed'] += 1; record_done('tried %s, failed: %s' % (desc, text)); summary = 'failed: %s (%s)' % (desc, text)
         self.ev.emit('action', 'ACT %s -> %s (%s)' % (desc, text, oc), action=name, args=args, result=r, outcome=oc, summary=summary, heard=heard)
         if oc == 'done':
             self.send('Class agent', 'I did: %s. Heard: "%s"' % (desc, heard[-160:]), 'action')
