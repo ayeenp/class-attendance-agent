@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>BigBlueButton - کلاس مدار ۲</title>
+<style>
+ body { font-family: sans-serif; margin: 0; } [hidden] { display: none !important; } #app { display: flex; height: 100vh; } #userList { width: 260px; border-left: 1px solid #ccc; }
+ #chatPanel { width: 340px; border-left: 1px solid #ccc; display: flex; flex-direction: column; } #chatMessages { flex: 1; overflow: auto; }
+ .modal { position: fixed; inset: 20% 30%; background: #fff; border: 1px solid #333; padding: 16px; } #menu { position: fixed; bottom: 80px; left: 40%; background: #fff; border: 1px solid #999; }
+ .row { display: flex; gap: 6px; padding: 4px; } .av { width: 28px; height: 28px; border-radius: 50%; background: #9cf; text-align: center; }
+ #actionsBar { position: fixed; bottom: 0; left: 0; right: 0; height: 60px; background: #eee; } #pollHolder { position: fixed; top: 10px; left: 10px; }
+</style></head>
+<!-- Fake BigBlueButton HTML5 client. ?v=27 builds the 2.7 markup, otherwise 3.0. Structure, data-test attributes and the
+     Persian texts are taken from bigbluebutton-html5 (v3.0.x-release / v2.7.x-release) and its fa_IR locale.
+     Timeline after the moderator admits the guest: roll call audio naming «سارا کریمی» (+2 s, every 35 s), a chat wave
+     of «حاضر» (+14 s), three hands and a 👍 (+24 s), a poll (+30 s; typed answer in 2.7), an activity check (+40 s, 3.0). -->
+<body>
+<div id="lobby" data-test="guestMessage" hidden>لطفاً منتظر بمانید تا مدیر، پیوستن شما به جلسه را تأیید کند.<br>موقعیت کنونی شما در صف انتظار: 1</div>
+<div id="app" hidden>
+  <div id="userList"><div id="raisedHands"></div><div id="users" role="list"></div></div>
+  <div id="chatPanel" data-test="publicChat"><div data-test="chatTitle">گپ عمومی</div>
+    <div id="chatMessages" data-test="chatMessages"></div>
+    <textarea id="message-input" placeholder="پیام گپ عمومی" aria-label="ورودی پیام برای گپ گپ عمومی"></textarea>
+    <button data-test="sendMessageButton" aria-label="ارسال">ارسال</button></div>
+  <div id="main">ارائه</div>
+</div>
+<div id="actionsBar" hidden></div>
+<div id="pollHolder"></div>
+<audio id="remote-media" autoplay></audio>
+<script>
+const V27 = /[?&]v=27\b/.test(location.search);
+const ME = localStorage.getItem('bbbGuestName') || 'مهمان';
+window.__fake = { actions: [], mic: false };
+const $ = s => document.querySelector(s);
+const users = [
+  { id: 'w1', name: 'دکتر محمدی', mod: true, presenter: true },
+  { id: 'w2', name: 'علی رضایی' }, { id: 'w3', name: 'نیما احمدی' }, { id: 'w4', name: 'مریم حسینی' },
+  { id: 'w5', name: 'رضا کاظمی' }, { id: 'me', name: ME, me: true, guest: true },
+];
+users.forEach(u => { u.hand = false; u.reaction = 'none'; u.away = false; });
+const me = users.find(u => u.me);
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function avatarContent(u) {   // what the avatar shows, as in each version's list-item component
+  if (V27) {
+    if (u.hand) return '<em-emoji native="✋"></em-emoji>';
+    if (u.away) return '<em-emoji native="⏰"></em-emoji>';
+    if (u.reaction !== 'none') return u.reaction;
+    return esc(u.name.toLowerCase().slice(0, 2));
+  }
+  if (u.away) return '<em-emoji native="⏰"></em-emoji>';
+  if (u.reaction !== 'none') return u.reaction;
+  return esc(u.name.toLowerCase().slice(0, 2));
+}
+function drawUsers() {
+  const list = $('#users'); list.innerHTML = '';
+  for (const u of users) {
+    const row = document.createElement('div'); row.className = 'row';
+    if (V27) {   // user-list-item/component.jsx (2.7)
+      row.setAttribute('data-test', u.me ? 'userListItemCurrent' : 'userListItem');
+      const sub = [u.mod ? 'مدیر' : '', u.guest ? 'مهمان' : ''].filter(Boolean).join(' | ');
+      row.innerHTML = '<div class="sc-av"><div data-test="userAvatar"' + (u.presenter ? ' data-test-presenter=""' : '') + '><div class="av">' + avatarContent(u) + '</div></div>' +
+        '<div><div><span class="sc-tip" title="' + esc(u.name) + '"><span>' + esc(u.name) + '&nbsp;</span></span><i>' + (u.me ? '(شما)' : '') + '</i></div>' +
+        (sub ? '<div aria-hidden="true">' + sub + '</div>' : '') + '</div></div>';
+    } else {     // user-list-participants/list-item/component.tsx (3.0)
+      row.setAttribute('role', 'listitem'); row.setAttribute('aria-label', u.name); row.id = 'user-index-' + users.indexOf(u);
+      row.setAttribute('data-test', u.me ? 'userListItemCurrent' : 'userListItem');
+      row.innerHTML = '<div class="av" data-test="' + (u.mod ? 'moderatorAvatar' : 'viewerAvatar') + '"' + (u.presenter ? ' data-test-presenter=""' : '') + ' data-test-avatar="userAvatar">' + avatarContent(u) + '</div>' +
+        '<div><div><div role="button" title="' + esc(u.name) + '"><span>' + esc(u.name) + '</span></div>&nbsp;' + (u.me ? '(شما)' : '') + '</div>' +
+        '<div>' + (u.guest ? '<span>مهمان</span>' : '') + '</div></div>';
+    }
+    list.append(row);
+  }
+  if (!V27) {   // raised-hands/component.tsx: a separate list above the users
+    const up = users.filter(u => u.hand);
+    $('#raisedHands').innerHTML = up.length ? '<div data-test="raisedHandsTitle">دست‌های بالا (' + up.length + ')</div>' +
+      up.map((u, i) => '<div class="row" id="raised-hand-index-' + i + '" role="listitem"><div class="av" data-test="avatarsWrapperAvatar"><em-emoji native="✋"></em-emoji></div><div><div><span>' + esc(u.name) + '</span>&nbsp;' + (u.me ? '(شما)' : '') + '</div></div></div>').join('') : '';
+  }
+  drawActions();
+}
+// ---- chat
+let lastSender = null, n = 0;
+function post(from, text) {
+  const box = $('#chatMessages'); const t = new Date().toISOString(); n++;
+  if (V27) {   // time-window-list: one span[data-test=msgListItem] per run of messages from one sender
+    let item = lastSender === from ? box.lastElementChild : null;
+    if (!item) {
+      item = document.createElement('span'); item.setAttribute('data-test', 'msgListItem');
+      item.innerHTML = '<div><div class="sc-avw"><div class="av">' + esc(from.slice(0, 2)) + '</div></div><div><div class="meta"><div class="name"><span>' + esc(from) + '</span></div><time datetime="' + t + '">12:00</time></div><div class="msgs"></div></div></div>';
+      box.append(item);
+    }
+    const p = document.createElement('p'); p.setAttribute('data-test', 'chatUserMessageText'); p.textContent = text;
+    item.querySelector('.msgs').append(p);
+  } else {     // chat-message/component.tsx: header only when the sender changes
+    const same = lastSender === from;
+    const it = document.createElement('div'); it.setAttribute('data-test', 'chatMessageItem'); it.className = 'chat-message-container';
+    it.setAttribute('data-sequence', n); it.setAttribute('data-message-type', 'default');
+    it.innerHTML = '<div>' + (same ? '' : '<div class="heading"><div class="av">' + esc(from.slice(0, 2)) + '</div><div role="listitem"><div class="hdr"><div class="uname">' + esc(from) + '</div><div></div><time datetime="' + t + '">12:00</time></div></div></div>') +
+      '<div class="chat-message-content" role="listitem"><div data-test="messageContent"></div>' + (same ? '<div><time>12:00</time></div>' : '') + '</div></div>';
+    it.querySelector('[data-test="messageContent"]').textContent = text;
+    box.append(it);
+  }
+  lastSender = from;
+}
+$('#message-input').addEventListener('keydown', e => {
+  if (e.keyCode === 13 && !e.shiftKey) { e.preventDefault(); const t = e.target.value.trim(); if (t) { post(ME, t); window.__fake.actions.push('chat:' + t); } e.target.value = ''; }
+});
+// ---- actions bar: raise hand + reactions
+const REACTIONS = ['😃', '😐', '🙁', '👎', '👍', '👏'];
+function drawActions() {
+  const bar = $('#actionsBar');
+  const rbIcon = V27 ? (me.hand ? '<em-emoji native="✋"></em-emoji>' : me.reaction !== 'none' ? '<em-emoji native="' + me.reaction + '"></em-emoji>' : '<i class="icon-bbb-hand"></i>')
+                     : (me.reaction !== 'none' ? '<em-emoji native="' + me.reaction + '"></em-emoji>' : '<i class="icon-bbb-reactions"></i>');
+  bar.innerHTML = '<button data-test="joinAudio" hidden aria-label="پیوستن به صدا">صدا</button><button data-test="leaveListenOnly" hidden aria-label="ترک صدا">ترک صدا</button>' +
+    '<div id="interactionsButton"><button data-test="reactionsButton" aria-label="واکنشی را به اشتراک بگذارید">' + rbIcon + '</button></div>' +
+    (V27 ? '' : '<button data-test="' + (me.hand ? 'lowerHandBtn' : 'raiseHandBtn') + '" aria-label="' + (me.hand ? 'دست خود را پایین بیاورید' : 'دست خود را بالا ببرید') + '"><i class="icon-bbb-hand"></i></button>');
+  bar.querySelector('[data-test="joinAudio"]').hidden = !!window.__listening;
+  bar.querySelector('[data-test="leaveListenOnly"]').hidden = !window.__listening;
+  bar.querySelector('[data-test="joinAudio"]').onclick = showAudioModal;
+  bar.querySelector('[data-test="reactionsButton"]').onclick = openMenu;
+  const hb = bar.querySelector('[data-test="raiseHandBtn"], [data-test="lowerHandBtn"]');
+  if (hb) hb.onclick = () => { me.hand = !me.hand; window.__fake.actions.push('hand:' + me.hand); drawUsers(); };
+}
+function openMenu() {   // common/menu (MUI): li[role=menuitem] with data-test from the action
+  closeMenu();
+  const m = document.createElement('div'); m.id = 'menu'; m.className = 'MuiPopover-root';
+  const items = REACTIONS.map(r => '<li role="menuitem" class="MuiMenuItem-root" data-test="reaction" data-key="menuItem-reaction"><div><em-emoji native="' + r + '"></em-emoji></div></li>');
+  if (V27) items.push('<li role="menuitem" class="MuiMenuItem-root"><div data-test="' + (me.hand ? 'lowerHandBtn' : 'raiseHandBtn') + '"><em-emoji native="✋"></em-emoji>' + (me.hand ? 'دست خود را پایین بیاورید' : 'دست خود را بالا ببرید') + '</div></li>');
+  else items.push('<li role="menuitem" class="MuiMenuItem-root" data-test="remove-reaction"><div><button data-test="removeReactionButton" aria-label="حذف واکنش"' + (me.reaction === 'none' ? ' disabled' : '') + '>x</button></div></li>');
+  m.innerHTML = '<ul role="menu">' + items.join('') + '</ul>';
+  document.body.append(m);
+  m.querySelectorAll('li').forEach(li => li.onclick = () => {
+    const em = li.querySelector('[data-test="reaction"] em-emoji, em-emoji');
+    if (li.getAttribute('data-test') === 'reaction') { const r = em.getAttribute('native'); me.reaction = me.reaction === r && V27 ? 'none' : r; window.__fake.actions.push('reaction:' + me.reaction); }
+    else if (li.getAttribute('data-test') === 'remove-reaction') { if (me.reaction !== 'none') { me.reaction = 'none'; window.__fake.actions.push('reaction:none'); } }
+    else { me.hand = !me.hand; window.__fake.actions.push('hand:' + me.hand); }
+    closeMenu(); drawUsers();
+  });
+}
+function closeMenu() { const m = $('#menu'); if (m) m.remove(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+// ---- audio: WebRTC stream on <audio id="remote-media"> (here a WebAudio destination stream)
+const ac = new AudioContext(); const dest = ac.createMediaStreamDestination(); let buf = null;
+fetch('/html5client/class.mp3').then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).then(b => { buf = b; });
+function speak() { if (!buf) return setTimeout(speak, 500); if (ac.state === 'suspended') ac.resume(); const s = ac.createBufferSource(); s.buffer = buf; s.connect(dest); s.start(); }
+function showAudioModal() {   // audio-modal/component.jsx
+  if ($('[data-test="audioModal"]')) return;
+  const m = document.createElement('div'); m.className = 'modal'; m.setAttribute('data-test', 'audioModal'); m.setAttribute('role', 'dialog');
+  m.innerHTML = '<button data-test="closeModal" aria-label="بستن">×</button><h2>چگونه می‌خواهید صدای خود را متصل کنید؟</h2><div data-test="audioModalOptions">' +
+    '<button data-test="microphoneBtn" aria-describedby="mic-description">میکروفون</button>' +
+    (/[?&]nolisten\b/.test(location.search) ? '' : '<button data-test="listenOnlyBtn" aria-describedby="listenOnly-description">تنها شنونده</button>') + '</div>';
+  document.body.append(m);
+  m.querySelector('[data-test="microphoneBtn"]').onclick = () => { window.__fake.mic = true; localStorage.setItem('bbbMicClicked', '1'); m.innerHTML = 'اکو تست'; };
+  const lo = m.querySelector('[data-test="listenOnlyBtn"]');
+  if (lo) lo.onclick = () => { m.remove(); window.__listening = true; $('#remote-media').srcObject = dest.stream; $('#remote-media').play().catch(() => {}); drawActions(); window.__fake.actions.push('listenOnly'); };
+  m.querySelector('[data-test="closeModal"]').onclick = () => m.remove();
+}
+// ---- poll (polling/component.tsx): shown until I vote, rendered into #polling-container
+function openPoll(typed) {
+  const h = $('#pollHolder');
+  const q = typed ? 'شماره دانشجویی خود را وارد کنید' : 'جلسه بعد آنلاین باشد یا حضوری؟';
+  const opts = ['آنلاین', 'حضوری'];
+  h.innerHTML = '<div class="overlay"><div data-test="pollingContainer" role="complementary" tabindex="-1"><div><div>پرسش نظرسنجی</div><div data-test="pollQuestion">' + q + '</div></div><div>' +
+    (typed ? '<input data-test="pollAnswerOption" type="text" placeholder="واردکردن پاسخ"><button data-test="submitAnswer" aria-label="ارسال پاسخ نظرسنجی">ارسال</button>'
+           : '<span><div>' + opts.map(o => '<div><button data-test="pollAnswerOption" aria-labelledby="pollAnswerLabel' + o + '"><span>' + o + '</span></button><div hidden id="pollAnswerLabel' + o + '">پاسخ نظرسنجی ' + o + '</div></div>').join('') + '</div></span>') +
+    '<div>نظرسنجی عادی - ارائه‌دهنده می‌تواند پاسخ شما را ببیند.</div></div></div></div>';
+  const vote = v => { window.__fake.actions.push('vote:' + v); h.innerHTML = ''; };
+  if (typed) {
+    const inp = h.querySelector('input');
+    inp.addEventListener('keydown', e => { if (e.keyCode === 13 && inp.value.trim()) vote(inp.value.trim()); });
+    h.querySelector('[data-test="submitAnswer"]').onclick = () => inp.value.trim() && vote(inp.value.trim());
+  } else h.querySelectorAll('button[data-test="pollAnswerOption"]').forEach(b => b.onclick = () => vote(b.innerText.trim()));
+}
+function activityCheck() {   // activity-check/component.jsx (ModalSimple without a close button)
+  const d = document.createElement('div'); d.className = 'modal ReactModal__Content'; d.setAttribute('role', 'dialog'); d.id = 'activity';
+  d.innerHTML = '<div><h1>بررسی فعالیت کاربر</h1><p>بررسی کنید آیا کاربر هنوز در جلسه (120) حضور دارد</p><button>بررسی</button></div>';
+  document.body.append(d);
+  d.querySelector('button').onclick = () => { window.__fake.actions.push('activityConfirmed'); d.remove(); };
+}
+// ---- timeline
+$('#lobby').hidden = false;
+setTimeout(() => {   // the moderator admits the guest
+  $('#lobby').remove(); $('#app').hidden = false; $('#actionsBar').hidden = false; drawUsers();
+  post('دکتر محمدی', 'سلام، چند دقیقه دیگر شروع می‌کنیم'); post('دکتر محمدی', 'لطفاً صدا را با «تنها شنونده» وصل کنید');
+  setTimeout(showAudioModal, 1000);
+  setTimeout(speak, 2000); setInterval(speak, 35000);
+  setTimeout(() => { post('علی رضایی', 'حاضر'); post('نیما احمدی', 'حاضر'); post('مریم حسینی', 'حاضر'); }, 14000);
+  setTimeout(() => { for (const id of ['w2', 'w3', 'w4']) users.find(u => u.id === id).hand = true; users.find(u => u.id === 'w5').reaction = '👍'; drawUsers(); }, 24000);
+  setTimeout(() => openPoll(V27), 30000);
+  if (!V27) setTimeout(activityCheck, 40000);
+}, 4000);
+</script>
+</body></html>

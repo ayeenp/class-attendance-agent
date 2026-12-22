@@ -29,7 +29,7 @@ caa setup --name "<as the teacher says it>" --display-name "<exactly as in the p
   --rules "<the user's own rules in their words>"
 caa --json doctor --send-test --url "<class link>"   # repeat until "ok": true; each failed check has a "fix"
 ```
-`--display-name` is used twice: it is **the name the agent types when it enters as a guest** (Skyroom, Adobe Connect),
+`--display-name` is used twice: it is **the name the agent types when it enters as a guest** (Skyroom, Adobe Connect, BigBlueButton),
 so it is what the class will see in the participant list, and it is how the agent finds the student there. Use the
 name exactly as the user wants it shown (usually as the teacher knows it, in the class's script). `--name` is how the
 teacher says it; add other spellings with `--name-variant` (e.g. the Latin spelling).
@@ -129,7 +129,15 @@ room ("reload the page", back on the login page, or no word from the server for 
 guest with `--display-name`, always picks the browser (HTML client) over the desktop app, waits until the host lets
 guests in, and offers `send_chat`, `set_hand`, `react` (agree, disagree, applause, laughter, speak_louder, speak_softer,
 speed_up, slow_down, step_away, clear) and `answer_poll`. Rooms without guest entry: the user signs in once in the
-opened window. Details: docs/ADOBE_CONNECT.md.
+opened window. Details: docs/ADOBE_CONNECT.md. **BigBlueButton** is built in as well (Greenlight v3/v2 room links,
+`/html5client/` and API join links, `bbb.*` hosts, Iranian servers and their Persian UI; a provider's own join page that
+does not look like BigBlueButton needs `--adapter bigbluebutton`): it enters as a guest with `--display-name`, ticks a
+room's required recording notice, waits while the meeting has not started or a moderator must admit guests, picks
+**Listen only** (never the microphone; a microphone-only room is entered without audio and the student is told), and
+offers `send_chat`, `set_hand`, `react` (thumbs_up, thumbs_down, applause, happy, neutral, sad, clear), `answer_poll`
+(typed-answer polls too) and `confirm_attendance` (BigBlueButton's activity check, which removes inactive users; with the
+user's OK set it to `auto`). A refused entry (guest denied, removed, session ended) ends the session at once with
+`state: error`. Details: docs/BIGBLUEBUTTON.md.
 
 **Any other platform needs an adapter** (`join` fails with a `fix` saying so). Write one:
 ```
@@ -143,7 +151,7 @@ a file there with a built-in's name replaces it). Contract: `adapters/INTERFACE.
 Audio is reported separately (`audio_ok`, `audio_hints`: "click once in the tab" when the browser blocks sound,
 "reload the tab once" when it was open before caa attached): silence alone does not fail the test. It loads the
 adapter and the recorder into the page's JavaScript but never clicks or runs an action; test actions only with the
-user's OK. Skyroom and Adobe Connect tabs are not in the room until they join: add `--join` (with the user's OK, since
+user's OK. Skyroom, Adobe Connect and BigBlueButton tabs are not in the room until they join: add `--join` (with the user's OK, since
 the display name then appears in the participant list, exactly like a real join; `--join-timeout` seconds, default 120)
 to see the in-room state. Platforms that do not join by themselves need the user (or you, with their OK) to be in the
 room in that tab: use attach mode.

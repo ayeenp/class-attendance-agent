@@ -17,6 +17,7 @@ the way your classmates do, or notify you. You choose what it may do by itself.
 - **Skyroom built in:** give it the class link; it opens a browser, joins as a guest under your name, waits for the
   teacher, and enters again by itself if it drops out of the room.
 - **Adobe Connect built in** (hosted and university servers): joins as a guest in the browser (HTML client, never the app); chat, attendees, hand, statuses, polls. See [docs/ADOBE_CONNECT.md](docs/ADOBE_CONNECT.md).
+- **BigBlueButton built in** (Greenlight and self-hosted servers, Iranian ones in Persian included): joins as a guest, waits in the lobby, picks Listen only (never the microphone); chat, participants, hand, reactions, polls, the activity check. See [docs/BIGBLUEBUTTON.md](docs/BIGBLUEBUTTON.md).
   Other platforms: one small adapter your agent writes ([adapters/INTERFACE.md](adapters/INTERFACE.md)).
 - **About 10¢ per 1.5-hour class** on any OpenAI-compatible endpoint (OpenRouter by default).
 - Logs of everything, a live timeline page and an end-of-class report. Never touches mic or camera.
@@ -32,8 +33,8 @@ caa doctor --send-test --url https://vc.example.edu/ch/my-class
 caa join https://vc.example.edu/ch/my-class --until 14:30
 caa report
 ```
-`--display-name` must be exactly how your name shows in the participant list (that is how it finds you). Skyroom and
-Adobe Connect links work as they are; **other platforms need a small adapter first** (`caa adapter new`, see
+`--display-name` must be exactly how your name shows in the participant list (that is how it finds you). Skyroom,
+Adobe Connect and BigBlueButton links work as they are; **other platforms need a small adapter first** (`caa adapter new`, see
 [SETUP.md](SETUP.md) step 6). No display (a server)? Add `--headless true` to `caa setup`. `caa` is available while the
 venv is active (`. .venv/bin/activate`).
 

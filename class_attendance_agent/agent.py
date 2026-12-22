@@ -248,6 +248,20 @@ class Agent:
             self.send('Class needs you', 'I could not get into the class in %s min: the host did not open the room or let me in. '
                       'Join yourself, or ask me to try again.' % mins, 'you')
             return
+        res = r.split(', ', 1)[-1]
+        if res.startswith('failed'):   # a join helper that knows it cannot get in (denied, removed, session over)
+            self.ended_by = 'error'
+            why = res[len('failed'):].lstrip(': ').strip() or 'the room refused entry'
+            self.set_state('error', error='could not enter the room: ' + why,
+                           fix='check the link and that the class is running, then join again (or join yourself)')
+            self.send('Class needs you', 'I could not get into the class: %s. Join yourself, or ask me to try again.' % why, 'you')
+            return
+        if 'no audio' in res and not self.n['told_no_audio']:   # in the room, but the platform gave no audio to listen to
+            self.n['told_no_audio'] += 1
+            msg = 'no class audio: ' + res.split('no audio', 1)[1].strip(' :)')
+            self.ev.emit('error', 'ERROR ' + msg, where='audio', message=msg)
+            self.send('Class needs you', 'I am in the class but cannot hear it (%s). Until then I only follow the chat and the '
+                      'participant list.' % msg.split(': ', 1)[-1], 'you')
         missing = 0
         while not self.end or time.time() < self.end:
             try:
