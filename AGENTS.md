@@ -58,7 +58,7 @@ Config lives in `~/.class-attendance-agent/config.yaml` (or `./config.yaml` in t
 
 `doctor` checks: the config, the key (one cheap call; a refused key fails here and the model checks are skipped; an endpoint
 that cannot be reached, a proxy, or a SOCKS proxy without SOCKS support fails as a network problem with a network fix,
-not as a model setting), the three models (audio accepted, tools called), the identity (above), the browser it will use, notifications (`--send-test` really sends one, ask
+not as a model setting), the models (room, listener audio, transcriber audio when distinct, decider tools), the identity (above), the browser it will use, notifications (`--send-test` really sends one, ask
 the user whether it arrived) and, with `--url <class link>` (or `class.url`), that the link answers (404 / 5xx fail) and
 which adapter handles it. Without a link the platform check is skipped, so pass `--url` once you have it.
 
@@ -128,16 +128,23 @@ following after N seconds (last line `{"kind": "follow_end", "reason": "timeout"
 
 What the user sees:
 - Permission `auto`: an `action` event with `outcome` `done` / `noop` / `failed`; for `done` and `failed` a `notify`
-  event with `about: "action"` follows (the phone message "I did ..." / "I tried ... but it failed").
-- Permission `tell`: a `suggestion` event, then a `notify` event with `about: "suggestion"` ("I would ...").
-- The decider telling them something: `notify` with `about: "you"`. End of class: `notify` with `about: "report"`
-  (only for a class it really got into). The same thing still on screen (an open poll) is told once.
+  event with `about: "action"` follows (the phone message "I did ..." / "I tried ... but it failed", plus a one-line
+  `Why:` quoting what the teacher just said and the decider's reason).
+- Permission `tell`: a `suggestion` event, then a `notify` event with `about: "suggestion"` ("I would ..." plus `Why:`).
+- The decider telling them something: `notify` with `about: "you"` (with the one-line `Why:`). End of class: `notify`
+  with `about: "report"` (only for a class it really got into). The same thing still on screen (an open poll) is told once.
+- Every `decision` event in `events.jsonl` also stores the decider's `reasoning`, `model`, `role`, tool `calls`, and a
+  short privacy-safe `ctx` summary. Chat messages already on screen at join or rejoin are marked `history: true` and are
+  never treated as actions of this session.
 - Every `notify` has `delivered` (true/false), so you can confirm delivery from the log. Without a notification
   channel only `about: "you"` events are logged (with `delivered: false`).
 
 ## Platforms
-`caa adapter list` shows the installed ones and their actions. **Skyroom** is fully built in: the class link is enough
-(`vc.<uni>/ch/<room>`, Sharif's `vc.sharif.edu/<term>-<id>`, skyroom.online, and other Skyroom servers from their page);
+`caa adapter list` shows the installed ones and their actions. Auto-detection picks an adapter by URL (`@match`) only
+when the match is unique; otherwise it loads the page and picks by cheap DOM/script (`@detect`) or HTML (`@detect-html`)
+signatures, and fails with a list of everything probed when no unique adapter matches (`--adapter` always overrides).
+**Skyroom** is fully built in: the class link is enough (`vc.<uni>/ch/<room>`, `vc.sharif.edu/<room>`,
+`vc.sharif.edu/<term>-<id>`, skyroom.online, and other Skyroom servers from their page);
 it enters as a guest under `--display-name` (typed into Skyroom's hidden nickname field, and into the name dialog
 Skyroom opens inside the room when the guest has no saved name), waits in the queue and starts
 when the teacher opens the room. Skyroom does not always let guests who were already waiting in, so after

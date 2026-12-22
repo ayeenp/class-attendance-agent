@@ -24,7 +24,8 @@ the way your classmates do, or notify you. You choose what it may do by itself.
   finds itself by the platform's own "this is me" marker, never by name, so a classmate (or you on another device) with
   the same name is never mistaken for you; it warns you when that happens.
 - **Notifications** through Apprise (desktop, ntfy, Telegram, email, ...), or as an iMessage from your Mana
-  ([integrations/mana](integrations/mana/README.md), optional).
+  ([integrations/mana](integrations/mana/README.md), optional), each with a one-line `Why:` quoting what the teacher
+  just said and the decider's reason.
 - **About 10¢ per 1.5-hour class** on any OpenAI-compatible endpoint (OpenRouter by default).
 - Logs of everything, a live timeline page and an end-of-class report. Never touches mic or camera.
 
@@ -42,7 +43,8 @@ caa report
 ```
 The display name (`--show latin|native`, or `--display-name "..."`) is the one name the agent types, so it is what the
 class sees; the other names are only for recognising when you are called. Skyroom,
-Adobe Connect and BigBlueButton links work as they are; **other platforms need a small adapter first** (`caa adapter new`, see
+Adobe Connect and BigBlueButton links (including ambiguous `vc.<university>/<room>` links, detected from the page
+signature) work as they are; **other platforms need a small adapter first** (`caa adapter new`, see
 [SETUP.md](SETUP.md) step 6). No display (a server)? Add `--headless true` to `caa setup`. `caa` is available while the
 venv is active (`. .venv/bin/activate`).
 
@@ -59,7 +61,7 @@ talks; the room check is about 1¢ a class and each wake (transcript + decider) 
 |---|---|---|
 | Listener: does this need the student? (0–1) | MiMo v2.6 Flash, audio | every ~4 s, skipped when silent |
 | Room check: timeline of chat and participants' hands, reactions, statuses (0–1) | Qwen 3.7 Flash | every ~4 s, in parallel with the listener |
-| Transcript of the last ~12 s | MiMo v2.6 Flash | on wake |
+| Transcript of the last ~12 s (and live log) | Gemini 3.8 Flash (`effort: minimal`), audio | on wake (and every ~8 s when `transcript: all`) |
 | Decider with tools | DeepSeek v4.1 Flash (fallback GPT-6 Luna) | on wake |
 
 Tested Dec 2026 on real Persian lectures and scripted roll calls: the listener caught 106 of 108 cues with 4 false
