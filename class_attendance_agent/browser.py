@@ -190,6 +190,21 @@ class Browser:
                 self.page = None
         return self.open(timeout_s)
 
+    def fix_name(self, name, rename=False):
+        """Fill a name prompt the room shows, or (rename=True) change the student's name where the platform lets a
+        guest do that (platforms.NAME_FIX). Returns a short status; 'cannot: ...' when it is not possible here."""
+        plat = (self.platform or {}).get('name')
+        f = platforms.NAME_FIX.get(plat)
+        if not f:
+            return 'cannot: %s does not let a guest change the name after entering' % (plat or 'this platform')
+        p = self.find()
+        if not p:
+            return 'cannot: class tab not found'
+        try:
+            return f(p, name, self.log, rename=rename)
+        except Exception as e:
+            return 'cannot: %s' % str(e).split('\n')[0][:160]
+
     def _watch(self, p):
         """Remember when the page last heard from its server over a websocket (for platforms that rejoin after a
         silence: @rejoin-after-silence)."""

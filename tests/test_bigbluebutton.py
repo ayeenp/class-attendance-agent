@@ -99,16 +99,16 @@ def v30(b, base):
     check('six participants, names without (شما)', len(ppl) == 6 and NAME in ppl, list(ppl))
     check('moderator + presenter', {'moderator', 'presenter'} <= set(ppl.get('دکتر محمدی', [])), ppl.get('دکتر محمدی'))
     check('guest label', 'guest' in ppl.get(NAME, []), ppl.get(NAME))
-    check('chat oldest first, grouped sender carried', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم'},
-                                                                         {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید'}], st['chat'])
+    check('chat oldest first, grouped sender carried', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم', 'mine': False},
+                                                                         {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید', 'mine': False}], st['chat'])
     time.sleep(13)
     d = tick(); levels = [c['level'] for c in d['c']]
     check('audio captured from <audio id="remote-media">', d['sources'] >= 1 and max(levels or [0]) > 0.01, (d['sources'], levels))
     check('chat wave seen', [m['text'] for m in d['state']['chat']].count('حاضر') == 3, d['state']['chat'])
     check('send_chat with empty text fails', act('send_chat', {'text': ' '}) == {'ok': False, 'error': 'empty text'})
-    check('send_chat posted as me', type_out(page, act('send_chat', {'text': 'حاضر'})) and tick()['state']['chat'][-1] == {'from': NAME, 'text': 'حاضر'}, tick()['state']['chat'][-2:])
+    check('send_chat posted as me', type_out(page, act('send_chat', {'text': 'حاضر'})) and tick()['state']['chat'][-1] == {'from': NAME, 'text': 'حاضر', 'mine': True}, tick()['state']['chat'][-2:])
     type_out(page, act('send_chat', {'text': 'سلام استاد'}))
-    check('second message from me keeps my name (no header)', tick()['state']['chat'][-1] == {'from': NAME, 'text': 'سلام استاد'}, tick()['state']['chat'][-1:])
+    check('second message from me keeps my name (no header)', tick()['state']['chat'][-1] == {'from': NAME, 'text': 'سلام استاد', 'mine': True}, tick()['state']['chat'][-1:])
     me = lambda: {p['name']: p['status'] for p in tick()['state']['participants']}[NAME]
     check('set_hand up', act('set_hand', {'up': True}) == 'clicked'); time.sleep(0.3)
     check('my hand is up (raised-hands list)', 'hand raised' in me(), me())
@@ -163,8 +163,8 @@ def v27(b, base):
     ppl = {p['name']: p['status'] for p in st['participants']}
     check('names from the row span, "(شما)" removed', NAME in ppl and len(ppl) == 6, list(ppl))
     check('"مدیر" label -> moderator', 'moderator' in ppl.get('دکتر محمدی', []), ppl.get('دکتر محمدی'))
-    check('2.7 chat grouped by sender', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم'},
-                                                          {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید'}], st['chat'])
+    check('2.7 chat grouped by sender', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم', 'mine': False},
+                                                          {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید', 'mine': False}], st['chat'])
     me = lambda: {p['name']: p['status'] for p in tick()['state']['participants']}[NAME]
     check('set_hand up through the reactions menu', act('set_hand', {'up': True}) == 'clicked'); time.sleep(0.3)
     check('✋ in my avatar', 'hand raised' in me(), me())
@@ -200,6 +200,30 @@ def mic_only(b, base):
     ctx.close()
 
 
+def namesake(b, base):
+    print('-- stale name on the join page, a namesake in the room')
+    url = base + '/rooms/abc-xyz-123/join'
+    ctx = b.new_context(viewport={'width': 1280, 'height': 800})
+    ctx.add_init_script("localStorage.setItem('fake.prefill', 'Old Name'); localStorage.setItem('fake.samename', '1')")
+    page = ctx.new_page(); page.goto(url)
+    plat = platforms.resolve('auto', url, page)
+    logs = []
+    r = platforms.join_bigbluebutton(page, NAME, logs.append, 90)
+    print('   join log:', logs, '->', r)
+    check('namesake: joined', r == 'joined', r)
+    check('namesake: typed the display name over the stale one', any(m == 'BigBlueButton: typed guest name ' + NAME for m in logs), logs)
+    check('namesake: the room shows the display name for me', ('BigBlueButton: in the room as "%s"' % NAME) in logs, logs)
+    tick, act = attach(page, plat)
+    time.sleep(1)
+    st = tick()['state']
+    rows = [p for p in st['participants'] if p['name'] == NAME]
+    check('namesake: two rows with my name, exactly one marked mine', len(rows) == 2 and [p['self'] for p in rows].count(True) == 1, st['participants'])
+    twin = [m for m in st['chat'] if m['text'] == 'سلام استاد']
+    check('namesake: a message under my name is unknown (null), not mine', twin and twin[0]['mine'] is None, st['chat'])
+    check('namesake: set_hand reads my own row, not the namesake', act('set_hand', {'up': False}) == 'already down')
+    ctx.close()
+
+
 def main():
     detection()
     srv = serve(); base = 'http://127.0.0.1:%d' % srv.server_address[1]
@@ -209,10 +233,11 @@ def main():
             b = pw.chromium.launch(channel='chrome', **kw)
         except Exception:
             b = pw.chromium.launch(**kw)
-        only = sys.argv[1:] or ['v30', 'v27', 'mic']
+        only = sys.argv[1:] or ['v30', 'v27', 'mic', 'namesake']
         if 'v30' in only: v30(b, base)
         if 'v27' in only: v27(b, base)
         if 'mic' in only: mic_only(b, base)
+        if 'namesake' in only: namesake(b, base)
         b.close()
     srv.shutdown()
     print('ALL PASS' if ok else 'SOME FAILED')

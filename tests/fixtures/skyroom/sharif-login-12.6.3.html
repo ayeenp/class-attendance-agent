@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=0">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="description" content="اتاق مجازی کلاس تفسیر موضوعی قرآن | نیمسال اول سال تحصیلی 1405">
+  <base href="/">
+  <title>سامانه کلاسهای مجازی شریف - اتاق مجازی کلاس تفسیر موضوعی قرآن | نیمسال اول سال تحصیلی 1405</title>
+  <link rel="icon" type="image/png" href="https://vc.sharif.edu/files/vc.sharif.edu/avatars/skyroom.png">
+  <link rel="stylesheet" href="asset/style.min.css?12.6.3">
+  <style>
+    :root {
+      --wallpaper-tall: url("https://vc.sharif.edu/data/skyroom/wallpaper/sharif-fall-tall.jpg?v4");
+      --wallpaper-wide: url("https://vc.sharif.edu/data/skyroom/wallpaper/sharif-fall-wide.jpg?v4");
+    }
+  </style>
+</head>
+<body class="col old-browser ltr" dir="ltr">
+<div id="page_login" class="box-grow-zero col col-center login-page">
+  <div class="box-shrink col">
+    <div class="box-shrink row row-center">
+      <div class="box-shrink col spaced login-box">
+        <div class="box-shrink login-title">
+          <div>
+            <a href="javascript:void(0)" target="_blank"><img id="vendor_logo" src="https://vc.sharif.edu/files/vc.sharif.edu/avatars/skyroom.png" alt="سامانه کلاسهای مجازی شریف"></a>
+          </div>
+          
+          <div class="vendor-name">
+            <a href="javascript:void(0)" target="_blank">سامانه کلاسهای مجازی شریف</a>
+          </div>
+          
+        </div>
+        <div class="box-shrink centered col spaced " id="error_message">
+          <div class="warning"></div>
+        </div>
+        <div class="box-grow row centered " id="page_loading">
+          <div class="warning">Loading...</div>
+        </div>
+        
+        
+        
+        
+        
+        
+        <div class="box-shrink row row-center " id="login_block">
+          <div class="box-grow col col-start">
+            <div class="box-grow row centered">
+              <form class="box-grow col spaced-sm login-form">
+                <div class="row box">
+                  <input type="text" id="username" autocomplete="username" autofocus placeholder="Username" class="box-grow" dir="ltr">
+                </div>
+                <div class="row box">
+                  <input type="password" id="password" autocomplete="off" placeholder="Password" class="box-grow" dir="ltr">
+                </div>
+                <div class="row box hidden">
+                  <input type="text" id="nickname" autocomplete="nickname" placeholder="Nickname" dir="auto">
+                </div>
+                <div class="spacer-sm"></div>
+                <div class="row justify equal">
+                  
+                  <div class="box-grow" id="guest_login">
+                    <button type="button" id="btn_guest" class="orange">Guest
+                    </button>
+                  </div>
+                  <div class="spacer"></div>
+                  
+                  <div class="box-grow">
+                    <button type="button" id="btn_login" class="blue">Login
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+        
+        <div class="box-shrink row row-center hidden" id="page_reload">
+          <button type="button" id="btn_reload" class="orange">Reload the page
+            <i data-icon="refresh"></i>
+          </button>
+        </div>
+        
+        
+        <div class="box-shrink col col-start" id="login_desc">
+          <div class="box-grow centered devices">
+            <img src="asset/img/devices.svg" alt="Supported Devices">
+          </div>
+        </div>
+        
+        <div class="box-shrink col col-start hidden" id="supported_browsers">
+          <div class="box-shrink">The following browsers are supported:</div>
+          <div class="box-shrink row row-center justify ltr">
+            <div class="box-shrink browser" id="brw_ch">
+              <a href="https://www.google.com/chrome" title="Chrome 60+">
+                <img src="asset/img/platform/chrome.png" alt="Chrome">
+              </a>
+            </div>
+            <div class="box-shrink browser" id="brw_op">
+              <a href="https://www.mozilla.org/en-US/firefox" title="Firefox 60+">
+                <img src="asset/img/platform/firefox.png" alt="Firefox">
+              </a>
+            </div>
+            <div class="box-shrink browser" id="brw_ff">
+              <a href="https://www.opera.com/download" title="Opera 47+">
+                <img src="asset/img/platform/opera.png" alt="Opera">
+              </a>
+            </div>
+            <div class="box-shrink browser" id="brw_eg">
+              <a href="https://www.microsoft.com/en-us/edge" title="Edge 60+">
+                <img src="asset/img/platform/edge.png" alt="Edge">
+              </a>
+            </div>
+            <div class="box-shrink browser" id="brw_sm">
+              <a href="https://www.samsung.com/us/support/owners/app/samsung-internet" title="Samsung 8+">
+                <img src="asset/img/platform/samsung.png" alt="Samsung">
+              </a>
+            </div>
+            <div class="box-shrink browser" id="brw_sf">
+              <a href="https://support.apple.com/downloads/safari" title="Safari 12.1+">
+                <img src="asset/img/platform/safari.png" alt="Safari">
+              </a>
+            </div>
+          </div>
+        </div>
+        
+        
+        <div class="box-shrink row row-start language">
+          <select id="language" class="box-shrink" title="Language">
+            
+            <option value="en">English</option>
+            
+            <option value="fa">Persian</option>
+            
+          </select>
+          
+        </div>
+        
+      </div>
+    </div>
+  </div>
+  
+  <div class="trademark">
+    <a href="https://www.skyroom.online/" target="_blank">&copy; Skyroom&trade;</a>
+  </div>
+  
+</div>
+<div id="page_room" class="col box hidden">
+  <header class="row centered box-shrink">
+    <div class="row spaced-sm box-shrink room-name">
+      <a class="box-shrink" href="javascript:void(0)" target="_blank" data-type="owner_url">
+        <img id="owner_logo" src="asset/img/avatar.png" alt="owner logo">
+      </a>
+      <span>
+        <a class="box-shrink" id="owner_name" href="javascript:void(0)" target="_blank" data-type="owner_url"></a>
+      </span>
+      <span class="box-shrink">:</span>
+      <span class="box-shrink" id="room_name"></span></div>
+    <div class="box"></div>
+    <div class="box-shrink">
+      <div class="room-timer" title="Elapsed time">
+        <span id="room_timer"></span>
+        <i data-icon="access_time"></i>
+      </div>
+    </div>
+  </header>
+  <div id="workspace" class="col box">
+    <div class="box-shrink row room-nav">
+      <div class="box-shrink hidden" id="recorder">
+        <button id="btn_record" class="btn-flat">
+          <i data-icon="brightness_1" class="red small"></i>
+        </button>
+      </div>
+      <div class="box-shrink" id="app_menu"></div>
+      <div class="box"></div>
+      <div id="toolbar" class="box-shrink row spaced ltr"></div>
+    </div>
+    <div class="row box layout">
+      <div class="col box-shrink spaced sidebar" id="sidebar"></div>
+      <div class="row box-grow spaced mainbar" id="mainbar"></div>
+    </div>
+    <div class="hidden" id="audios"></div>
+  </div>
+
+  
+  <div class="trademark">
+    <a href="https://www.skyroom.online/" target="_blank">&copy; Skyroom&trade;</a>
+  </div>
+  
+</div>
+<div id="console" class="hidden"></div>
+<div id="closet">
+  <audio id="silence" src="asset/sound/silence.mp3" loop></audio>
+</div>
+<script>
+  window.APP_VERSION = "12.6.3";
+  window.APP_LANGUAGE = "en";
+  window.APP_ETU = "";
+  window.initApp = function () {
+    Conference.init("eyJjdXN0b21lciI6InNreXJvb20iLCJyb29tIjoiMTQwNTEtMzc0ODkxIn0=")
+  };
+</script>
+<script src="asset/platform.min.js?12.6.3"></script>
+</body>
+</html>

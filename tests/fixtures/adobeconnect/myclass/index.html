@@ -52,6 +52,8 @@ if (q.get('launcher') === 'false' && sessionStorage.getItem('acName')) {
   document.getElementById('launchMeetingOptionsPage').style.display = 'block';
 } else {
   document.getElementById('loginSection').hidden = false;
+  // localStorage fake.prefill: the browser fills the guest name of an earlier visit
+  if (localStorage.getItem('fake.prefill')) document.getElementById('guestName').value = localStorage.getItem('fake.prefill');
 }
 </script>
 </html>

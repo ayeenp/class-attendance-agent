@@ -8,7 +8,7 @@ import os, re, json, time, threading
 
 # every event kind (docs/LOGS.md has the fields of each)
 KINDS = ('session_start', 'join', 'speech', 'chat', 'status', 'presence', 'screen', 'check', 'wake', 'skip', 'decision',
-         'action', 'suggestion', 'notify', 'note', 'error', 'session_end')
+         'action', 'suggestion', 'notify', 'identity', 'note', 'error', 'session_end')
 
 
 def slug(s):

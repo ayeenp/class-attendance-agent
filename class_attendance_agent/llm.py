@@ -4,6 +4,26 @@ import os, re, json, time, base64, subprocess, collections, requests
 NUM = re.compile(r'(?<![\d.])(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)(?![\d.])')
 
 
+def net_problem(e):
+    """A fix line when an exception is a network or proxy problem on this machine (not a model setting), else None.
+    E.g. a SOCKS proxy in ALL_PROXY / HTTPS_PROXY without SOCKS support in requests, a proxy that refuses, no route
+    (VPN), a TLS failure, a timeout."""
+    s = '%s: %s' % (type(e).__name__, e)
+    proxy = ', '.join(k for k in ('ALL_PROXY', 'all_proxy', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy') if os.environ.get(k))
+    if 'SOCKS' in s or ('InvalidSchema' in s and 'socks' in s.lower()):
+        return ('a SOCKS proxy is set (%s) but SOCKS support is missing: pip install -e . again in the repo (installs PySocks), '
+                'or pip install "requests[socks]"; or unset the proxy variable for caa' % (proxy or 'proxy environment variables'))
+    if isinstance(e, requests.exceptions.InvalidSchema):
+        return 'the proxy setting (%s) has a scheme requests cannot use: use http://, https:// or socks5://' % (proxy or 'proxy environment variables')
+    if isinstance(e, requests.exceptions.ProxyError):
+        return 'the proxy (%s) refused or is down: start it or unset the variable for caa' % (proxy or 'proxy environment variables')
+    if isinstance(e, requests.exceptions.SSLError):
+        return 'TLS failed (a proxy or firewall in the way?): check the network or proxy on this machine'
+    if isinstance(e, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+        return 'no connection to the endpoint from this machine: check the network or VPN%s' % ((' and the proxy (%s)' % proxy) if proxy else '')
+    return None
+
+
 class LLM:
     def __init__(self, cfg, log, note=None):
         self.base = cfg.get('base_url', 'https://openrouter.ai/api/v1').rstrip('/')
@@ -90,23 +110,27 @@ class LLM:
             return ''
 
     def check_key(self, timeout=15):
-        """One cheap call that only checks the key. Returns (ok, detail). OpenRouter: GET /key; others: GET /models."""
+        """One cheap call that only checks the key. Returns (ok, detail, network_fix). OpenRouter: GET /key; others:
+        GET /models. ok None = reached but the key could not be verified there; network_fix is set when the endpoint
+        could not be reached at all (then ok is None and the key is unchecked, which is not a pass)."""
         url = self.base + ('/key' if 'openrouter.ai' in self.base else '/models')
         try:
             r = requests.get(url, headers={'Authorization': 'Bearer ' + self.key}, timeout=timeout)
         except Exception as e:
-            return None, 'could not reach %s: %s' % (self.base, type(e).__name__)
+            return None, 'not checked: could not reach %s (%s: %s)' % (self.base, type(e).__name__, str(e).split(chr(10))[0][:140]), \
+                net_problem(e) or 'check the network on this machine and llm.base_url'
+
         if r.status_code in (401, 403):
-            return False, '%d from %s: the key was refused (%s)' % (r.status_code, self.base, r.text[:120].strip())
+            return False, '%d from %s: the key was refused (%s)' % (r.status_code, self.base, r.text[:120].strip()), None
         if not r.ok:
-            return None, '%s answered %d to %s (key not verified)' % (self.base, r.status_code, url.rsplit('/', 1)[1])
+            return None, '%s answered %d to %s (key not verified)' % (self.base, r.status_code, url.rsplit('/', 1)[1]), None
         try:
             d = (r.json() or {}).get('data') or {}
             if isinstance(d, dict) and 'limit_remaining' in d and d['limit_remaining'] is not None and d['limit_remaining'] <= 0:
-                return False, 'the key works but has no credit left (limit_remaining %s)' % d['limit_remaining']
+                return False, 'the key works but has no credit left (limit_remaining %s)' % d['limit_remaining'], None
         except Exception:
             pass
-        return True, 'accepted by %s' % self.base
+        return True, 'accepted by %s' % self.base, None
 
     def decide(self, system, ctx, tools, raise_errors=False):
         fn = [{'type': 'function', 'function': {'name': t['name'], 'description': t['description'],

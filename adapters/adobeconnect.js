@@ -5,6 +5,8 @@
 // @detect document.querySelector('#html-meeting-frame, #guestEntry, form[name=contentForm] [name=guestName], #launchMeetingOptionsPage') || /macromedia\.airspeed|adobeconnect|meetingAS3|meeting_launch_pages/i.test(document.documentElement.outerHTML.slice(0, 300000))
 // @detect-html macromedia\.airspeed|adobeconnect\.com|meetingAS3|meeting_launch_pages|name="guestName"|id="guestEntry"
 // @init init/adobeconnect-audio.js
+// Self marker: my own attendee row has #attendeeItemYou-<id> (and the name span class attendeeUserNameSelf); the
+// agent finds itself only by it, never by name.
 //
 // Where every selector comes from (Dec 2026; details in docs/ADOBE_CONNECT.md):
 //  SEEN on real pages (public Adobe Connect 12.12.2 recordings on noaabroadcast.adobeconnect.com, same HTML client
@@ -75,8 +77,8 @@ window.__caAdapter = (() => {
       if (role) status.push(role);
       if (d.getElementById('attendeeItemGuest-' + id)) status.push('guest');
       const self = !!d.getElementById('attendeeItemYou-' + id) || /attendeeUserNameSelf/.test((nameEl || {}).className || '');
-      if (self) me = name;
-      out.push({ name, status });
+      if (self && me === null) me = name;
+      out.push({ name, status, self });
     }
     return { participants: out, me };
   }
@@ -84,12 +86,16 @@ window.__caAdapter = (() => {
     const pods = [...d.querySelectorAll('#chatPod, [class*="chatPod--"]')].filter(vis);
     return pods[0] || null;
   }
-  function chat(d) {
+  function chat(d, p) {
     const pod = chatPod(d); if (!pod) return [];
+    // Adobe Connect marks no chat message as mine: one is mine when the sender is my own name and nobody else in the
+    // room has that name; with a namesake in the room it is unknown (null) and the agent decides from what it typed
+    p = p || people(d);
+    const namesakes = p.participants.filter(x => !x.self && x.name === p.me).length;
     return [...pod.querySelectorAll('[class*="chatIndividualMessage--"]')].map(m => {
       const from = txt(m.querySelector('[class*="chatMessageSender--"]')).replace(/\s*:\s*$/, '');
       const text = txt(m.querySelector('[class*="chatIndividualMessageContent--"]'));
-      return { from, text };
+      return { from, text, mine: p.me && from === p.me ? (namesakes ? null : true) : false };
     }).filter(m => m.text).slice(-15);
   }
   function polls(d) {   // open polls a participant can answer
@@ -127,9 +133,8 @@ window.__caAdapter = (() => {
     }
     return parts.join(' | ').slice(0, 900);
   }
-  function myStatus(d) {
-    const p = people(d);
-    const mine = p.participants.find(x => x.name === p.me);
+  function myStatus(d) {   // my own row, by the client's "You" marker
+    const mine = people(d).participants.find(x => x.self);
     return mine ? mine.status : null;
   }
   function statusMenuItem(d, value) { return d.getElementById('usMenuItem-' + value); }
@@ -156,7 +161,7 @@ window.__caAdapter = (() => {
     state() {
       const d = doc();
       const p = people(d);
-      return { me: p.me, participants: p.participants, chat: chat(d), notes: notes(d) };
+      return { me: p.me, participants: p.participants, chat: chat(d, p), notes: notes(d) };
     },
     // Meeting audio for js/recorder.js: the init tap's streams plus media elements that are not in the main DOM.
     audioStreams() {

@@ -6,6 +6,7 @@ object with "error" and "fix"). Run `caa --help`, `caa <command> -h`, or read AG
 import argparse, json, os, signal, subprocess, sys, time, shutil, glob, socket, urllib.parse
 
 from . import __version__
+from .llm import net_problem
 
 HOME = os.path.join(os.path.expanduser('~'), '.class-attendance-agent')
 SESS = os.path.join(HOME, 'sessions')
@@ -200,12 +201,27 @@ def cmd_setup(args):
         p = {'about': args.profile_text}
     if not isinstance(p, dict):
         p = {'about': p} if p else {}
-    for k, v in (('name', args.name), ('display_name', args.display_name or args.name if args.name or args.display_name else None),
-                 ('student_id', args.student_id)):
+    from . import identity
+    for k in ('first_name', 'last_name', 'first_name_en', 'last_name_en'):
+        v = getattr(args, k, None)
+        if v is not None:
+            p[k] = identity.none_or(v)
+    if args.show and not args.display_name:   # the display name from the student's choice of script
+        parts = (p.get('first_name'), p.get('last_name')) if args.show == 'native' else (p.get('first_name_en'), p.get('last_name_en'))
+        built = identity.full(*parts)
+        if not built:
+            raise Fail('--show %s needs the %s first and family name' % (args.show, 'class-script' if args.show == 'native' else 'English'),
+                       'add --first-name/--last-name' if args.show == 'native' else 'add --first-name-en/--last-name-en')
+        args.display_name = built
+    for k, v in (('name', args.name), ('display_name', args.display_name or args.name if args.name or args.display_name else None)):
         if v:
             p[k] = v
-    if args.name_variant:
-        p['name_variants'] = args.name_variant
+    if args.student_id is not None:
+        p['student_id'] = identity.none_or(args.student_id)
+    called = list(args.called_by or []) + list(args.name_variant or [])
+    if called:
+        p['called_by'] = [x.strip() for x in called if identity.none_or(x)]
+        p.pop('name_variants', None)
     if args.may_share is not None:
         p['may_share'] = [x.strip() for x in args.may_share.split(',') if x.strip()]
     for kv in args.fact or []:
@@ -215,6 +231,9 @@ def cmd_setup(args):
         p['display_name'] = p['name']
     if p.get('name') == 'Alex Morgan' and not args.name:
         raise Fail('the profile still has the example name', 'pass --name "<as the teacher says it>" --display-name "<as in the participant list>"')
+    if p.get('display_name') and not 2 < len(p['display_name'].strip()) < 30:
+        raise Fail('display name %r: rooms accept 3 to 29 characters (Skyroom refuses others)' % p['display_name'],
+                   'pick a shorter or longer form: caa setup --display-name "..."')
     cfg['profile'] = p
     c = cfg.setdefault('class', {})
     for k, v in (('platform', args.platform), ('language', args.language), ('url', args.url), ('until', args.until),
@@ -239,9 +258,12 @@ def cmd_setup(args):
             cfg.setdefault('llm', {})[k] = v
     save(path, cfg)
     shown = {k: v for k, v in c.items() if not ((c.get('browser') == 'attach' and k == 'headless') or (c.get('browser') != 'attach' and k == 'cdp_url'))}
+    miss = identity.missing(p)
+    nxt = ('ask the student, then caa setup %s' % ' '.join('%s "..."' % m['flag'] for m in miss)) if miss else 'caa doctor'
     out(args, {'ok': True, 'config': path, 'profile': p, 'class': shown, 'permissions': cfg.get('permissions'),
                'logs': os.path.join(os.path.dirname(path), cfg['log'].get('dir', 'logs')) if not os.path.isabs(cfg['log'].get('dir', 'logs')) else cfg['log']['dir'],
-               'next': 'caa doctor'}, 'Saved %s\nNext: caa doctor' % path)
+               'identity_missing': miss, 'next': nxt},
+        'Saved %s\n%sNext: %s' % (path, ''.join('Still to ask: %s  (%s)\n' % (m['ask'], m['flag']) for m in miss), nxt))
 
 
 # ---------------------------------------------------------------- doctor
@@ -311,6 +333,13 @@ def cmd_doctor(args):
     sid = (p or {}).get('student_id') if isinstance(p, dict) else None
     add('profile', bool(names) and names[0] != 'Alex Morgan', 'name in the room: %s; student number: %s' % (names[0] if names else None, 'set' if sid else 'not set'),
         'caa setup --name "<as the teacher says it>" --display-name "<exactly as in the participant list>"')
+    from . import identity
+    miss = identity.missing(p)
+    idn = identity.names(cfg)
+    add('identity', not miss, ('types "%s"; may be called: %s' % (idn['display'], ' / '.join(idn['all']))) if not miss else
+        'not asked yet: ' + ', '.join(m['field'] for m in miss),
+        'ask the student: ' + ' '.join('%s (%s)' % (m['ask'], m['flag']) for m in miss) + '; then caa setup with those flags',
+        **({'missing': miss} if miss else {}))
     c = cfg.get('class') or {}
     if c.get('until'):
         from .agent import parse_until, ConfigError
@@ -331,10 +360,13 @@ def cmd_doctor(args):
         add('api_key', True, 'env %s is set (not checked: --offline)' % env)
     else:
         from .llm import LLM
-        ok, detail = LLM(llm, lambda m: None).check_key()
-        key_ok = ok is not False
-        add('api_key', key_ok, 'env %s: %s' % (env, detail), 'put a valid key in %s (OpenRouter: https://openrouter.ai/keys) or check llm.base_url' % env)
-    if key_ok and has_key and not args.offline:
+        ok, detail, net_fix = LLM(llm, lambda m: None).check_key()
+        reach = net_fix is None
+        key_ok = ok is not False and reach   # None = reached, key not verifiable there
+        add('api_key', key_ok, 'env %s: %s' % (env, detail), net_fix or 'put a valid key in %s (OpenRouter: https://openrouter.ai/keys) or check llm.base_url' % env)
+    if has_key and not args.offline and not key_ok and not reach:
+        add('models', False, 'not tested: the model endpoint cannot be reached from here', net_fix)
+    elif key_ok and has_key and not args.offline:
         from .llm import LLM
         from . import prompts
         L = LLM(llm, lambda m: None)
@@ -342,18 +374,18 @@ def cmd_doctor(args):
             s = L.chat('room', [{'role': 'user', 'content': prompts.room(cfg, 'participants 20\n-3s: chat +4 [4× "present" (Ali, Sara, Reza, Nima)]')}], timeout=20, max_tokens=8)
             add('model_room', True, '%s answered %r' % (L._spec('room')[0], (s.get('content') or '').strip()[:20]))
         except Exception as e:
-            add('model_room', False, str(e)[:200], 'check llm.models.room (a cheap text model on your endpoint)')
+            add('model_room', False, str(e)[:200], net_problem(e) or 'check llm.models.room (a cheap text model on your endpoint)')
         try:
             L.chat('listener', [{'role': 'user', 'content': [{'type': 'text', 'text': 'Answer with one number 0-1: is anyone speaking?'},
                                                              {'type': 'input_audio', 'input_audio': {'data': _silence_wav(), 'format': 'wav'}}]}], timeout=25, max_tokens=8)
             add('model_listener_audio', True, '%s accepts audio' % L._spec('listener')[0])
         except Exception as e:
-            add('model_listener_audio', False, str(e)[:200], 'llm.models.listener must accept input_audio (default xiaomi/mimo-v2.6-flash on OpenRouter)')
+            add('model_listener_audio', False, str(e)[:200], net_problem(e) or 'llm.models.listener must accept input_audio (default xiaomi/mimo-v2.6-flash on OpenRouter)')
         try:
             calls = L.decide('Call the tool.', {'q': 'teacher: everyone type present'}, [{'name': 'send_chat', 'description': 'Type in chat.', 'params': {'text': {'type': 'string'}}, 'required': ['text']}], raise_errors=True)
             add('model_decider_tools', calls and calls[0][0] == 'send_chat', 'decider called %s' % [x[0] for x in calls], 'llm.models.decider must support tool calling')
         except Exception as e:
-            add('model_decider_tools', False, str(e)[:200], 'check llm.models.decider (must support tool calling) and decider_fallback')
+            add('model_decider_tools', False, str(e)[:200], net_problem(e) or 'check llm.models.decider (must support tool calling) and decider_fallback')
         add('test_cost', True, '$%.5f' % L.cost)
     elif has_key and not args.offline:
         add('models', False, 'skipped: the key was refused', 'fix the key first')
@@ -385,7 +417,7 @@ def cmd_doctor(args):
                     url = None
             except Exception as e:
                 add('class_link', False, 'could not reach %s: %s' % (urllib.parse.urlparse(url).netloc, type(e).__name__),
-                    'check the link and the network (VPN?) on this machine')
+                    net_problem(e) or 'check the link and the network (VPN?) on this machine')
     if url:
         from . import platforms
         name, how = _platform_for(c, url, args.offline)
@@ -506,7 +538,10 @@ def _summary(s):
         state = 'rejoining'   # the join helper is entering again after a drop
     else:
         state = 'starting'
-    me = next((e.get('me') for e in ev if e['kind'] == 'note' and e.get('me')), None)
+    mes = [e for e in ev if e['kind'] == 'note' and e.get('me')]
+    me = mes[-1]['me'] if mes else None          # the latest: a rename changes it
+    idn = [e for e in ev if e['kind'] == 'identity']
+    shown_state = next((e['change'] for e in reversed(idn) if e.get('change') in ('name_mismatch', 'name_ok')), None)
     plat = next((e.get('platform') for e in reversed(joins) if e.get('platform')), None) or \
         next((e.get('platform') for e in ev if e['kind'] == 'note' and e.get('platform')), None)
     name = next((e.get('class_name') for e in reversed(joins) if e.get('class_name')), None) or s.get('name')
@@ -517,6 +552,8 @@ def _summary(s):
          'class': name, 'platform': plat,
          'started': time.strftime('%H:%M:%S', time.localtime(s.get('started', 0))), 'log_dir': d,
          'joined': {'ok': in_room, 'state': jstate, 'platform': plat, 'me': me, 'me_found': bool(me),
+                    'me_by': mes[-1].get('by') if mes else None, 'name_ok': None if not me else shown_state != 'name_mismatch',
+                    'namesakes': sorted({e.get('name') for e in idn if e.get('change') == 'same_name'}),
                     'detail': next((e.get('detail') or e.get('error') for e in reversed(joins) if e.get('detail') or e.get('error')), None)},
          'checks': k.get('check', 0), 'wakes': k.get('wake', 0), 'skips': k.get('skip', 0),
          'skips_by_reason': {r_: sum(1 for e in ev if e['kind'] == 'skip' and e.get('reason') == r_) for r_ in ('cooldown', 'already_handled')},
@@ -855,12 +892,35 @@ def cmd_check(args):
             res['state_error'] = d['err']
         res['audio'] = {'sources': d.get('sources'), 'context': d.get('ctxState'), 'levels': [x['level'] for x in d.get('c') or []]}
         res['audio_ok'] = bool(d.get('sources')) and d.get('ctxState') == 'running'
-        names = [bare(n).lower() for n in names_cfg]
+        from .agent import similar
+        from .platforms import same_name
+        from . import identity
+        idn = identity.names(cfg)
+        names = [bare(n).lower() for n in idn['full']]
         st = res['state'] or {}
-        ppl = [x.get('name', '') for x in st.get('participants') or []]
-        shown = bare(st.get('me')) if st.get('me') else next((n for n in ppl if bare(n).lower() in names), None) or next((n for n in ppl if YOU.search(n)), None)
+        rows = st.get('participants') or []
+        ppl = [x.get('name', '') for x in rows]
+        marked = st.get('me') is not None or any('self' in x for x in rows)
+        if marked:   # the platform's own "this is me" marker; never a name
+            shown = bare(st.get('me')) or next((bare(x.get('name')) for x in rows if x.get('self')), None)
+        else:
+            shown = next((n for n in ppl if bare(n).lower() in names), None) or next((n for n in ppl if YOU.search(n)), None)
         res['me_found'] = bool(shown)
-        res['me_as_shown'] = shown   # how the student's own name appears in the participant list
+        res['me_by'] = 'marker' if marked else 'name'
+        res['me_as_shown'] = shown   # how the room shows the student's own participant
+        res['display_name'] = idn['display']
+        res['name_ok'] = bool(shown) and same_name(shown, idn['display'] or '')
+        res['namesakes'] = sorted({bare(x.get('name')) for x in rows if not (x.get('self') if marked else bare(x.get('name')) == shown)
+                                   and any(similar(x.get('name'), n) for n in idn['full'] + ([shown] if shown else []))})
+        if shown and not res['name_ok']:
+            warnings.append('the room shows you as "%s", not "%s"' % (shown, idn['display']))
+        if res['namesakes']:
+            warnings.append('someone else has the same or a similar name: %s (the agent tells you apart by %s)' % (
+                ', '.join(res['namesakes']), 'the room\'s own marker' if marked else 'name only: it may confuse you'))
+        if st.get('name_prompt'):
+            warnings.append('the room is asking for a name (its name dialog is open); caa join fills it with the display name')
+        if not marked and rows:
+            warnings.append('this adapter does not mark your own participant (self / me in state()): the agent finds you by name')
         if TEMPLATE_MARK.split(':')[0] in (b.adapter_src or ''):
             hints.append('the adapter is still the untouched template: fill state() and the actions, then delete the "caa-template" line (%s)' % b.platform['path'])
         if res.get('state_error'):
@@ -995,8 +1055,12 @@ def parser():
         p.add_argument('--session', dest='session_opt', metavar='ID', help='same as the positional session id')
     s = sp.add_parser('setup', help='write the config without questions (every field is a flag)'); common(s)
     s.add_argument('--name', help='your name as the teacher says it'); s.add_argument('--display-name', help='exactly as in the participant list')
-    s.add_argument('--name-variant', action='append', help='other ways your name is said (repeatable)')
-    s.add_argument('--student-id'); s.add_argument('--may-share', help='comma list of facts it may post when the teacher asks everyone, e.g. student_id ("" = none)')
+    s.add_argument('--first-name', help="first name in the class's own script (e.g. Persian)"); s.add_argument('--last-name', help="family name in the class's own script")
+    s.add_argument('--first-name-en', help='first name in English (Latin) letters'); s.add_argument('--last-name-en', help='family name in English (Latin) letters')
+    s.add_argument('--show', choices=['native', 'latin'], help='which full name the class sees (builds --display-name from the names above)')
+    s.add_argument('--called-by', action='append', help='another name the teacher calls you by: nickname, "Ms. X", family name, a mispronunciation (repeatable; "none" = none)')
+    s.add_argument('--name-variant', action='append', help='same as --called-by (older name)')
+    s.add_argument('--student-id', help='student number ("none" = none)'); s.add_argument('--may-share', help='comma list of facts it may post when the teacher asks everyone, e.g. student_id ("" = none)')
     s.add_argument('--fact', action='append', help='extra fact key=value (repeatable)'); s.add_argument('--profile-text', help='the profile in plain words instead')
     s.add_argument('--platform', help='platform name, for the prompts (e.g. Skyroom)'); s.add_argument('--language', help='class language, e.g. Persian')
     s.add_argument('--url', help='default class link'); s.add_argument('--until', help='default end: 14:30, 2:30pm, 90m, 1.5h (a bare number is minutes)')

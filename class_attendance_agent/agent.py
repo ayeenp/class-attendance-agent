@@ -1,7 +1,8 @@
 """Main loop: listen and look at the room every ~4 s with cheap models; when something may need the student, wake the
 decider, which acts through the adapter's actions within the student's permissions. Everything goes to the event log."""
 import re, time, json, datetime, traceback, urllib.parse, collections, concurrent.futures as cf
-from . import prompts, timeline as TL, report
+from . import prompts, timeline as TL, report, identity
+from .platforms import same_name
 from .browser import Browser
 from .llm import LLM
 from .notify import Notifier
@@ -68,7 +69,8 @@ def masked_profile(p):
         return re.sub(r'[0-9۰-۹]{4,}', lambda m: mask(m.group(0)), p)
     out = {}
     for k, v in (p or {}).items():
-        if k in ('name', 'display_name', 'name_variants', 'may_share'):
+        if k in ('name', 'display_name', 'name_variants', 'may_share', 'first_name', 'last_name', 'first_name_en',
+                 'last_name_en', 'called_by'):
             out[k] = v
         elif isinstance(v, dict):
             out[k] = {kk: mask(vv) for kk, vv in v.items()}
@@ -98,12 +100,22 @@ def contained(a, b):
 
 
 def my_names(cfg):
-    """Every name the student appears under in the room (display_name, class.my_name, name_variants)."""
-    p = cfg.get('profile') or {}
-    names = [(cfg.get('class') or {}).get('my_name')]
-    if isinstance(p, dict):
-        names += [p.get('display_name'), p.get('name')] + list(p.get('name_variants') or [])
-    return [n for n in dict.fromkeys(x.strip() for x in names if x and str(x).strip())]
+    """Every name the student may be called by, the display name (the one the agent types) first: class.my_name,
+    display_name, the full names in both scripts, called_by / name_variants, then first and family names alone
+    (identity.py)."""
+    return identity.names(cfg)['all']
+
+
+def similar(a, b):
+    """Two names a person could mix up: the same once case, spacing and letter forms are ignored, or (for names of 5+
+    letters) almost the same letters both ways."""
+    if same_name(a, b):
+        return True
+    a, b = bare(a), bare(b)
+    if min(len(a), len(b)) < 5:
+        return False
+    ga, gb = grams(a), grams(b)
+    return contained(ga, gb) >= 0.8 and contained(gb, ga) >= 0.8
 
 
 class Agent:
@@ -115,8 +127,11 @@ class Agent:
         self.class_name = c.get('name') or ''
         self.ev = EventLog(lg.get('dir', 'logs'), self.class_name or default_class_name(c.get('url')) or c.get('platform') or 'class', session_id)
         self.log = lambda msg, quiet=False: self.ev.emit('note', msg, quiet=quiet, text=msg)
-        self.names = my_names(cfg)
-        self.me = self.names[0] if self.names else None
+        idn = identity.names(cfg)
+        self.names = idn['all']            # every name the student may be called by (listener, decider, name_hit)
+        self.full_names = idn['full']      # full names: someone else shown like this is a namesake
+        self.display = idn['display']      # the one name the agent types and the room should show
+        self.me = self.display
         c['_join_name'] = self.me
         self.browser = None
         self.join_state = None; self.reached_room = False; self.ended_by = None
@@ -143,6 +158,10 @@ class Agent:
         self.prev_chat, self.prev_status, self.prev_notes = [], {}, ''
         self.last_room = 0          # when the room check last ran
         self.me_seen = False
+        self.marked = None          # the adapter marks my own row (self / me); None until the first state
+        self.sent = {}              # chat texts the agent typed -> time (own messages when the room cannot say)
+        self.name_bad_since = None; self.renames = 0; self.last_rename = 0; self.last_prompt = 0
+        self.told_name = False; self.namesakes = {}
         self.dropped_since = None   # when the room last showed the student out of it (rejoin after a short wait)
         self.last_rejoin = 0
 
@@ -352,45 +371,117 @@ class Agent:
         return True
 
     def is_me(self, name, me):
+        """Name match, only for adapters that do not mark the student's own row (built-in ones always do)."""
         n = bare(name).lower()
-        return bool(n) and (n == bare(me).lower() or n in ('you', 'me', 'شما', 'من') or n in (bare(x).lower() for x in self.names))
+        return bool(n) and (n == bare(me).lower() or n in ('you', 'me', 'شما', 'من') or n in (bare(x).lower() for x in self.full_names))
 
-    def resolve_me(self, st, ppl):
-        """The student's name in this room: the adapter's 'me', else a configured name found in the list, else a
-        participant the platform marks as 'You'. Logged once; an error if never found (statuses and dedupe need it)."""
+    def resolve_me(self, st, ppl, marked):
+        """The student's own participant. With an adapter that marks it (state `me`, or participants with `self`), only
+        that marker counts, never a name: someone else may be shown under the same name. Adapters without markers fall
+        back to the old name match (logged once). Returns the name the room shows for the student."""
         names = [p.get('name', '') for p in ppl]
-        me = bare(st.get('me'))
-        if not me:
+        if marked:
+            me = bare(st.get('me')) or next((bare(p.get('name')) for p in ppl if p.get('self')), None)
+            how = 'the room marks my own participant'
+        else:
             low = {bare(n).lower(): n for n in names}
-            me = next((low[bare(x).lower()] for x in self.names if bare(x).lower() in low), None)
-        if not me:
-            me = next((n for n in names if YOU.search(n)), None)
-        if me and not self.me_seen:
+            me = next((low[bare(x).lower()] for x in self.full_names if bare(x).lower() in low), None) or \
+                next((n for n in names if YOU.search(n)), None)
+            how = 'found by name: this adapter does not mark the student\'s own participant, so a namesake could be taken for me'
+        if me and (not self.me_seen or me != self.me):
+            first = not self.me_seen
             self.me_seen = True; self.me = me
-            self.ev.emit('note', 'I am "%s" in this room' % me, text='identified the student as ' + me, me=me)
+            self.ev.emit('note', 'I am "%s" in this room (%s)' % (me, how), text=('identified the student as %s (%s)' if first else
+                         'my name in the room is now %s (%s)') % (me, how), me=me, by='marker' if marked else 'name')
         elif not me and ppl and not self.n['me_warned'] and self.n['checks'] > 5:
             self.n['me_warned'] += 1
             self.ev.emit('error', 'ERROR could not find the student in the participant list', where='identity',
-                         message='none of %s is in the participant list %s; set profile.display_name exactly as shown' % (self.names, names[:12]))
+                         message=('the room marks no participant as mine yet (list: %s)' % names[:12]) if marked else
+                         'none of %s is in the participant list %s; set profile.display_name exactly as shown' % (self.full_names, names[:12]))
         return me or self.me
 
-    def room_events(self, st, me, chat, notes):
-        for f, t in TL.new_msgs(self.prev_chat, chat):
-            self.ev.emit('chat', 'CHAT %s: %s' % (f, t[:120]), quiet=True, **{'from': f, 'text': t, 'mine': self.is_me(f, me)})
-        self.prev_chat = chat
+    def chat_mine(self, m, me, ppl, marked):
+        """Is this chat message the student's own? The platform's marker when it has one (Skyroom: my-chat-msg). Else,
+        with an adapter that marks my row: my shown name and nobody else in the room has it; with a namesake present, only
+        a text the agent itself typed in the last 15 min. Adapters without markers: by name."""
+        v = m.get('mine')
+        if v is True or v is False:
+            return v
+        f = m.get('from', '')
+        if not marked:
+            return self.is_me(f, me)
+        if not (me and same_name(f, me)):
+            return False
+        namesake = any(not p.get('self') and same_name(p.get('name'), me) for p in ppl)
+        t = (m.get('text') or '').strip()
+        return (time.time() - self.sent.get(t, 0) < 900) if namesake else True
+
+    def identity_check(self, st, ppl, me, marked):
+        """After joining: fill a name prompt the room opens, make sure the room shows the chosen display name for my own
+        participant (rename where the platform allows, else tell the student), and warn once per person when someone
+        else is shown with the same or a similar name."""
+        now = time.time()
+        disp = self.display
+        if st.get('name_prompt') and now - self.last_prompt > 5:
+            self.last_prompt = now
+            r = self.browser.fix_name(disp)
+            self.ev.emit('identity', 'IDENTITY name prompt: %s' % r, change='name_prompt', wanted=disp, result=r)
+        shown = me if (marked and self.me_seen) else None
+        if shown and disp:
+            if same_name(shown, disp):
+                if self.name_bad_since:
+                    self.ev.emit('identity', 'IDENTITY the room now shows me as "%s"' % shown, change='name_ok', shown=shown, wanted=disp)
+                self.name_bad_since = None
+            else:
+                if not self.name_bad_since:
+                    self.name_bad_since = now   # Skyroom shows "user-<id>" for a moment before its name prompt
+                elif now - self.name_bad_since >= 8:
+                    if not self.n['name_mismatch']:
+                        self.n['name_mismatch'] += 1
+                        self.ev.emit('identity', 'IDENTITY the room shows me as "%s", not "%s"' % (shown, disp), change='name_mismatch',
+                                     shown=shown, wanted=disp)
+                    if self.renames < 3 and now - self.last_rename >= 30 and not st.get('name_prompt'):
+                        self.renames += 1; self.last_rename = now
+                        r = self.browser.fix_name(disp, rename=True)
+                        self.ev.emit('identity', 'IDENTITY rename: %s' % r, change='rename', shown=shown, wanted=disp, result=r)
+                        if r.startswith('cannot'):
+                            self.renames = 3
+                    if self.renames >= 3 and not self.told_name:
+                        self.told_name = True
+                        self.send('Class needs you', 'I am in the class, but it shows me as "%s", not "%s", and I could not change it. '
+                                  'Rename me in the class yourself if you can, or tell the teacher.' % (shown, disp), 'you')
+        for p in ppl:
+            if (p.get('self') if marked else self.is_me(p.get('name'), me)):
+                continue
+            n = bare(p.get('name'))
+            hit = next((x for x in self.full_names + ([me] if me else []) if x and similar(n, x)), None)
+            if not n or not hit or n in self.namesakes:
+                continue
+            self.namesakes[n] = now
+            how = ('I tell us apart by the room\'s own marker for me, never by name' if marked else
+                   'this platform does not mark me, so I find myself by name and may confuse us')
+            self.ev.emit('identity', 'IDENTITY someone else is shown as "%s" (like "%s")' % (n, hit), change='same_name', name=n, like=hit, by='marker' if marked else 'name')
+            self.send('Class: same name', 'Someone else in the class is shown as "%s", like your name "%s". %s; the teacher may still '
+                      'mix you up.' % (n, hit, how), 'you')
+
+    def room_events(self, st, chat3, notes, mine_row):
+        for f, t, m in TL.new_msgs(self.prev_chat, chat3):
+            self.ev.emit('chat', 'CHAT %s%s: %s' % (f, ' (me)' if m else '', t[:120]), quiet=True, **{'from': f, 'text': t, 'mine': bool(m)})
+        self.prev_chat = chat3
         cur = {}
-        for p in st.get('participants') or []:
-            cur[p.get('name', '')] = set(p.get('status') or [])
-        for name in set(cur) | set(self.prev_status):
-            if name not in self.prev_status and self.prev_status:
-                self.ev.emit('presence', quiet=True, name=name, change='joined')
-            elif name not in cur:
-                self.ev.emit('presence', quiet=True, name=name, change='left')
-            a, b = self.prev_status.get(name, set()), cur.get(name, set())
+        for p in st.get('participants') or []:   # keyed by (name, mine): a namesake is another person
+            cur[(p.get('name', ''), bool(mine_row(p)))] = set(p.get('status') or [])
+        for key in set(cur) | set(self.prev_status):
+            name, mine = key
+            if key not in self.prev_status and self.prev_status:
+                self.ev.emit('presence', quiet=True, name=name, change='joined', mine=mine)
+            elif key not in cur:
+                self.ev.emit('presence', quiet=True, name=name, change='left', mine=mine)
+            a, b = self.prev_status.get(key, set()), cur.get(key, set())
             for s in b - a:
-                self.ev.emit('status', quiet=True, name=name, status=s, change='on', mine=name == me)
+                self.ev.emit('status', quiet=True, name=name, status=s, change='on', mine=mine)
             for s in a - b:
-                self.ev.emit('status', quiet=True, name=name, status=s, change='off', mine=name == me)
+                self.ev.emit('status', quiet=True, name=name, status=s, change='off', mine=mine)
         self.prev_status = cur
         if notes != self.prev_notes:
             if notes:
@@ -402,17 +493,26 @@ class Agent:
             self.ev.emit('error', where='adapter', message=d['err'][:300])
         st = d.get('state') or {}
         ppl = st.get('participants') or []
-        me = self.resolve_me(st, ppl)
-        chat = [(m.get('from', ''), m.get('text', '')) for m in (st.get('chat') or [])][-15:]
+        marked = st.get('me') is not None or any('self' in p for p in ppl)
+        if self.marked is None or marked != self.marked:
+            self.marked = marked
+        me = self.resolve_me(st, ppl, marked)
+        mine_row = (lambda p: bool(p.get('self'))) if marked else (lambda p: self.is_me(p.get('name'), me))
+        chat3 = [(m.get('from', ''), m.get('text', ''), self.chat_mine(m, me, ppl, marked)) for m in (st.get('chat') or [])][-15:]
+        chat = [(a, b) for a, b, _ in chat3]
         notes = st.get('notes') or ''
-        self.room_events(st, me, chat, notes)
+        try:
+            self.identity_check(st, ppl, me, marked)
+        except Exception as e:
+            self.ev.emit('error', 'ERROR identity check %r' % e, where='identity', message=repr(e))
+        self.room_events(st, chat3, notes, mine_row)
         now = time.time()
         tags = collections.defaultdict(set)
         for p in ppl:
-            if not self.is_me(p.get('name'), me):
+            if not mine_row(p):
                 for s in p.get('status') or []:
                     tags[s].add(p.get('name', ''))
-        mine = [s for p in ppl if self.is_me(p.get('name'), me) for s in (p.get('status') or [])]
+        mine = [s for p in ppl if mine_row(p) for s in (p.get('status') or [])]
         self.snaps.append((now, dict(tags), chat, notes))
         while self.snaps and now - self.snaps[0][0] > 32:
             self.snaps.popleft()
@@ -425,7 +525,10 @@ class Agent:
                 self.tpool.submit(self.live_transcript, c)
         loud = [c for c in new if c.get('level', 1) >= self.min_level]
         S = {'participants': len(ppl), 'others_by_status': {k: sorted(v)[:8] for k, v in tags.items() if v}, 'my_status': mine,
-             'chat_last': [{'from': a, 'text': b} for a, b in chat[-8:]], 'on_screen': notes, 'already_done_by_me': self.done[-5:]}
+             'chat_last': [dict({'from': a, 'text': b}, **({'mine': True} if m else {})) for a, b, m in chat3[-8:]],
+             'on_screen': notes, 'already_done_by_me': self.done[-5:]}
+        if self.namesakes:
+            S['namesakes_in_room'] = sorted(self.namesakes)[:6]
         fa = self.pool.submit(self.llm.listen, prompts.listener(self.cfg, S), loud[-1]['b64']) if loud else None
         # both cheap models run on every tick, in parallel: MiMo on the newest audio window, Qwen on the room timeline
         # (chat, hands, reactions and other participant statuses over the last ~30 s, plus anything on screen)
@@ -445,7 +548,7 @@ class Agent:
         elif now - self.last_wake >= self.cool:
             self.below_since = None
             self.last_wake = now
-            acted = self.wake(S, tl, me, chat, score, by)
+            acted = self.wake(S, tl, me, chat3, score, by)
             # acted: the same moment usually goes on (teacher repeating the name), wait longer before asking again.
             # nothing to do: stay at the normal cooldown, so a call that comes right after (the student's own name) is not
             # missed; a cue that only repeats is skipped as already handled (no decider call).
@@ -497,7 +600,7 @@ class Agent:
             self.handled.append(cue)
         self.n['wakes'] += 1
         ctx = dict(S)
-        ctx.update(student_profile=self.cfg.get('profile'), my_name_in_room=me, heard_last_seconds=heard,
+        ctx.update(student_profile=self.cfg.get('profile'), my_name_in_room=me, names_i_may_be_called=self.names, heard_last_seconds=heard,
                    my_name_heard=cue['named'] and self.name_hit(heard), listener_score=round(p, 2),
                    room_timeline=tl, time=time.strftime('%H:%M:%S'))
         self.ev.emit('wake', 'WAKE %.2f (%s) | heard: %s' % (p, by, heard[-200:]), score=round(p, 2), by=by, heard=heard,
@@ -560,7 +663,7 @@ class Agent:
         key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
         if time.time() - self.last.get(key, 0) < 90:
             self.ev.emit('note', quiet=True, text='skipped repeat of ' + key); return True
-        if txt and any(self.is_me(a, me) and b.strip() == txt for a, b in chat):
+        if txt and any(m and b.strip() == txt for a, b, m in chat):
             self.ev.emit('note', quiet=True, text='skipped, already in chat: ' + txt); return True
         self.last[key] = time.time()
         p = self.perm(name)
@@ -577,6 +680,8 @@ class Agent:
             r = {'ok': False, 'error': '%s: %s' % (type(e).__name__, str(e).split(chr(10))[0][:200])}
         oc, text = self.outcome(r)
         if oc == 'done':
+            if name == 'send_chat' and txt:
+                self.sent[txt] = time.time()
             self.n['actions'] += 1; self.done.append(hm + ' did ' + desc); summary = 'did ' + desc
         elif oc == 'noop':
             self.n['actions_noop'] += 1; self.done.append(hm + ' %s: %s' % (name, text)); summary = 'no-op: %s (%s)' % (desc, text)

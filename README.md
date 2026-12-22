@@ -19,6 +19,12 @@ the way your classmates do, or notify you. You choose what it may do by itself.
 - **Adobe Connect built in** (hosted and university servers): joins as a guest in the browser (HTML client, never the app); chat, attendees, hand, statuses, polls. See [docs/ADOBE_CONNECT.md](docs/ADOBE_CONNECT.md).
 - **BigBlueButton built in** (Greenlight and self-hosted servers, Iranian ones in Persian included): joins as a guest, waits in the lobby, picks Listen only (never the microphone); chat, participants, hand, reactions, polls, the activity check. See [docs/BIGBLUEBUTTON.md](docs/BIGBLUEBUTTON.md).
   Other platforms: one small adapter your agent writes ([adapters/INTERFACE.md](adapters/INTERFACE.md)).
+- **Knows who you are, and who you are not:** setup asks every name you may be called by (both scripts, nicknames,
+  "Ms. X", mispronunciations) and which one the class sees. It enters under that name, checks the room shows it, and
+  finds itself by the platform's own "this is me" marker, never by name, so a classmate (or you on another device) with
+  the same name is never mistaken for you; it warns you when that happens.
+- **Notifications** through Apprise (desktop, ntfy, Telegram, email, ...), or as an iMessage from your Mana
+  ([integrations/mana](integrations/mana/README.md), optional).
 - **About 10¢ per 1.5-hour class** on any OpenAI-compatible endpoint (OpenRouter by default).
 - Logs of everything, a live timeline page and an end-of-class report. Never touches mic or camera.
 
@@ -27,13 +33,15 @@ the way your classmates do, or notify you. You choose what it may do by itself.
 git clone https://github.com/ayeenp/class-attendance-agent && cd class-attendance-agent
 python3 -m venv .venv && . .venv/bin/activate && pip install -e .
 export CLASS_ATTENDANCE_API_KEY=sk-or-...
-caa setup --name "Alex Morgan" --display-name "Alex Morgan" --student-id 40112345 --language English \
+caa setup --first-name Alex --last-name Morgan --first-name-en Alex --last-name-en Morgan --show latin \
+  --called-by "Mr. Morgan" --student-id 40112345 --language English \
   --allow send_chat=auto --notify ntfy://my-secret-topic
 caa doctor --send-test --url https://vc.example.edu/ch/my-class
 caa join https://vc.example.edu/ch/my-class --until 14:30
 caa report
 ```
-`--display-name` must be exactly how your name shows in the participant list (that is how it finds you). Skyroom,
+The display name (`--show latin|native`, or `--display-name "..."`) is the one name the agent types, so it is what the
+class sees; the other names are only for recognising when you are called. Skyroom,
 Adobe Connect and BigBlueButton links work as they are; **other platforms need a small adapter first** (`caa adapter new`, see
 [SETUP.md](SETUP.md) step 6). No display (a server)? Add `--headless true` to `caa setup`. `caa` is available while the
 venv is active (`. .venv/bin/activate`).

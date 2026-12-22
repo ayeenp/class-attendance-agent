@@ -1,14 +1,22 @@
 <!doctype html>
 <!-- Fake Skyroom room for tests (no network, no real class). Served for every /ch/<room>/ path; <room> picks the case:
-       normal: guests wait in the queue ~3 s, then the teacher opens the room and lets them in
-       stuck:  the teacher opens the room after ~3 s, but guests already waiting are never let in (a Skyroom quirk);
-               opening the room again after that enters at once
-       drop:   in the room at once; 6 s later the first visit drops to "Reload the page"
-     Element ids and the guest flow match vc.sharif.edu (Skyroom 12.6.3): #nickname is hidden and filled with the last
-     visit's name; a shift-click on #btn_guest only shows it; a plain click enters under its value, or a made-up name. -->
+       normal:   guests wait in the queue ~3 s, then the teacher opens the room and lets them in
+       stuck:    the teacher opens the room after ~3 s, but guests already waiting are never let in (a Skyroom quirk);
+                 opening the room again after that enters at once
+       drop:     in the room at once; 6 s later the first visit drops to "Reload the page"
+       noname:   this version shows no nickname field (a shift-click does nothing): a guest without a saved name enters
+                 as "user-89185" and Skyroom then opens its own name dialog inside the room (as on vc.sharif.edu)
+       rename:   no nickname field and no dialog: the guest enters under the saved name of an earlier visit; clicking
+                 one's own name in the participant list opens the name dialog (how a Skyroom guest renames)
+       samename: like normal, but another participant is shown under the student's own name and wrote in chat
+     Element ids, classes and the guest flow match vc.sharif.edu (Skyroom 12.6.3, read from its app.min.js): #nickname is
+     hidden and filled with the last visit's name; a shift-click on #btn_guest only shows it; a plain click enters under
+     its value, or a made-up name. My own row is row.user-row.my-user; chat messages are div.chat-msg (mine:
+     .my-chat-msg, others: .user-chat-msg) with data-userid, .username and .text (holding .message-time); the name
+     prompt is div.dialog.dlg-nickname titled «نام و نام خانوادگی» (3-29 characters, Enter or OK saves). -->
 <html lang="en">
 <meta charset="utf-8"><title>Skyroom</title>
-<style>.hidden{display:none} body{font:14px sans-serif}</style>
+<style>.hidden{display:none} body{font:14px sans-serif} .dialog{position:fixed;top:30%;left:30%;background:#fff;border:1px solid #333;padding:12px}</style>
 <body>
 <div id="page_login" class="login-page">
   <div class="login-box">
@@ -20,23 +28,29 @@
   <div id="error_message"></div>
 </div>
 <div id="page_reload" class="hidden"><button id="btn_reload" type="button">Reload the page</button></div>
-<div id="page_room" class="hidden"><div id="users"></div><div class="message-box"></div></div>
+<div id="page_room" class="hidden"><div id="users"></div>
+  <div class="message-box"></div>
+  <div class="input box" contenteditable="true" dir="auto"></div></div>
 <script>
 const room = location.pathname.split('/').filter(Boolean).pop();
 const LS = localStorage, key = k => 'fake.' + room + '.' + k;
-window.__fake = { room, joins: [] };
+const NOFIELD = room === 'noname' || room === 'rename';
+window.__fake = { room, joins: [], renames: [], chat: [] };
 document.getElementById('nickname').value = LS.getItem('nickname') || '';
 if (!LS.getItem(key('first'))) LS.setItem(key('first'), Date.now());
-const opensAt = +LS.getItem(key('first')) + (room === 'drop' ? 0 : 3000);
+const opensAt = +LS.getItem(key('first')) + (['drop', 'noname', 'rename'].includes(room) ? 0 : 3000);
+const MY_ID = 89185;
+let users = [];
 
 function show(id) {
   for (const x of ['page_login', 'page_reload', 'page_room']) document.getElementById(x).classList.toggle('hidden', x !== id);
 }
 document.getElementById('btn_guest').addEventListener('click', e => {
   const nickname = document.getElementById('nickname');
-  if (e.shiftKey) { document.getElementById('nickname_box').style.display = ''; return; }
-  const nick = nickname.value.trim() || 'guest-4821';
-  LS.setItem('nickname', nickname.value.trim());
+  if (e.shiftKey) { if (!NOFIELD) document.getElementById('nickname_box').style.display = ''; return; }
+  const saved = nickname.value.trim();
+  const nick = saved || (room === 'noname' ? 'user-' + MY_ID : 'guest-4821');
+  LS.setItem('nickname', saved);
   __fake.joins.push(nick);
   const queuedAt = Date.now();
   document.querySelector('.login-box').style.display = 'none';
@@ -45,25 +59,68 @@ document.getElementById('btn_guest').addEventListener('click', e => {
   const tryEnter = () => {
     if (Date.now() < opensAt) return setTimeout(tryEnter, 300);
     if (room === 'stuck' && queuedAt < opensAt) return;   // already waiting when the teacher came: never let in
-    enter(nick);
+    enter(nick, !saved);
   };
   tryEnter();
 });
-function enter(nick) {
-  document.getElementById('error_message').innerText = '';
-  const users = document.getElementById('users'); users.innerHTML = '';
-  for (const [n, mine] of [['دکتر محمدی', false], ['علی رضایی', false], [nick, true]]) {
+function drawUsers() {
+  const box = document.getElementById('users'); box.innerHTML = '';
+  for (const u of users) {
     const r = document.createElement('row');
-    r.className = 'row user-row' + (mine ? ' my-user' : '');
-    r.innerHTML = '<div class="box-shrink user-icon role-' + (n === 'دکتر محمدی' ? 'admin' : 'guest') + '"></div><div class="user-nickname"></div>';
-    const nn = r.querySelector('.user-nickname'); nn.title = n; nn.innerText = n;
-    users.appendChild(r);
+    r.className = 'row user-row' + (u.mine ? ' my-user' : '');
+    r.innerHTML = '<div class="box-shrink user-icon role-' + (u.admin ? 'admin' : 'guest') + '"></div><div class="box user-nickname-box"><div class="user-nickname"></div></div>' +
+      '<div class="box-shrink user-action row reverse"><button class="btn-flat action-btn raised-hand off"></button></div>';
+    const nn = r.querySelector('.user-nickname'); nn.title = u.n; nn.innerText = u.n;
+    if (u.mine) nn.addEventListener('click', () => nameDialog());   // Skyroom: clicking my own name opens the name dialog
+    box.appendChild(r);
   }
+}
+function post(u, text) {   // chat.Message.render(): div.chat-msg.(my|user)-chat-msg[data-userid] > div > span.username; div.text > span.message-time
+  const m = document.createElement('div');
+  m.className = 'chat-msg ' + (u.mine ? 'my-chat-msg delivered' : 'user-chat-msg') + ' rtl-text';
+  m.setAttribute('data-userId', u.id); m.id = 'message-' + Date.now() + Math.random();
+  m.innerHTML = '<div><span class="username"></span></div><div class="text dont-break-out  rtl"></div>';
+  m.querySelector('.username').textContent = u.n;
+  const t = m.querySelector('.text'); t.textContent = text;
+  const tm = document.createElement('span'); tm.className = 'message-time'; tm.textContent = '12:00'; t.appendChild(tm);
+  document.querySelector('.message-box').appendChild(m);
+  __fake.chat.push((u.mine ? 'me:' : u.n + ':') + text);
+}
+function nameDialog() {
+  if (document.querySelector('.dlg-nickname')) return;
+  const d = document.createElement('div'); d.className = 'col dialog dialog-info dlg-nickname';
+  d.innerHTML = '<div class="row centered box-shrink dialog-header"><div class="box-shrink close-button-container"></div><div class="box dialog-title"><div>نام و نام خانوادگی</div></div></div>' +
+    '<div class="col"><div class="box-shrink warning hidden">نام وارد شده معتبر نیست</div><input type="text" autocomplete="off" class="full-width"></div>' +
+    '<div class="row dialog-buttons"><button type="button" class="default">تأیید</button></div>';
+  document.body.appendChild(d);
+  const inp = d.querySelector('input'); inp.value = LS.getItem('nickname') || ''; inp.select();
+  const save = () => {
+    const v = inp.value.trim();
+    if (!(2 < v.length && v.length < 30)) { d.querySelector('.warning').classList.remove('hidden'); return; }
+    const me = users.find(u => u.mine); me.n = v; LS.setItem('nickname', v); __fake.renames.push(v); d.remove(); drawUsers();
+  };
+  inp.addEventListener('keypress', e => { if ((e.keyCode || e.which || e.charCode) === 13) save(); });
+  d.querySelector('button').onclick = save;
+}
+function enter(nick, unnamed) {
+  document.getElementById('error_message').innerText = '';
+  users = [{ id: 1001, n: 'دکتر محمدی', admin: true }, { id: 1002, n: 'علی رضایی' }];
+  if (room === 'samename') users.push({ id: 1003, n: new URLSearchParams(location.search).get('twin') || 'سارا کریمی' });
+  users.push({ id: MY_ID, n: nick, mine: true });
+  drawUsers();
   show('page_room');
+  post(users[0], 'سلام بچه‌ها');
+  if (room === 'samename') post(users[2], 'سلام استاد');
+  if (room === 'noname' && unnamed) setTimeout(nameDialog, 1200);   // no saved nickname: Skyroom asks inside the room
   if (room === 'drop' && !LS.getItem(key('dropped'))) {
     setTimeout(() => { LS.setItem(key('dropped'), '1'); show('page_reload'); }, 6000);
   }
 }
+document.querySelector('div.input.box').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); const t = e.target.innerText.trim(); e.target.innerText = '';
+  if (t) post(users.find(u => u.mine), t);
+});
 </script>
 </body>
 </html>

@@ -67,7 +67,7 @@ def main():
         check('chat wave seen', [m['text'] for m in d['state']['chat']].count('حاضر') == 3, d['state']['chat'])
         print('   ', act('send_chat', {'text': 'حاضر'}) )
         page.keyboard.insert_text('حاضر'); page.keyboard.press('Enter'); time.sleep(0.5)
-        check('send_chat posted as me', tick()['state']['chat'][-1] == {'from': NAME, 'text': 'حاضر'}, tick()['state']['chat'][-1:])
+        check('send_chat posted as me', tick()['state']['chat'][-1] == {'from': NAME, 'text': 'حاضر', 'mine': True}, tick()['state']['chat'][-1:])
         check('set_hand up', act('set_hand', {'up': True}) == 'clicked'); time.sleep(0.5)
         me = lambda: {p['name']: p['status'] for p in tick()['state']['participants']}[NAME]
         check('my hand is up', 'hand raised' in me(), me())
@@ -92,6 +92,30 @@ def main():
         check('send_chat with empty text fails', act('send_chat', {'text': ' '}) == {'ok': False, 'error': 'empty text'})
         check('my answer in notes', '[my answer: حضوری]' in tick()['state']['notes'], tick()['state']['notes'])
         print('   fake room saw:', page.evaluate("() => document.querySelector('#html-meeting-frame').contentWindow.__fake.actions"))
+
+        # a stale guest name in the form and a namesake in the room: types the display name over it, finds itself by
+        # the client's "You" marker, and cannot tell its own chat from the namesake's by name (mine: null)
+        ctx = b.new_context()
+        for s in platforms.init_scripts():
+            ctx.add_init_script(s)
+        ctx.add_init_script("localStorage.setItem('fake.prefill', 'Old Name'); localStorage.setItem('fake.samename', '1')")
+        page = ctx.new_page(); page.goto(url)
+        logs = []
+        r = platforms.join_adobeconnect(page, NAME, logs.append, 90)
+        print('   join log:', logs)
+        check('namesake: joined', r == 'joined', r)
+        check('namesake: typed the display name over the stale one', any(m == 'Adobe Connect: typed guest name ' + NAME for m in logs), logs)
+        check('namesake: the room shows the display name for me', ('Adobe Connect: in the room as "%s"' % NAME) in logs, logs)
+        page.evaluate('() => { ' + open(plat['path'], encoding='utf-8').read() + '\n}')
+        time.sleep(1)
+        st = json.loads(page.evaluate(TICK))['state']
+        rows = [p for p in st['participants'] if p['name'] == NAME]
+        check('namesake: two rows with my name, exactly one marked mine', len(rows) == 2 and [p['self'] for p in rows].count(True) == 1, st['participants'])
+        twin = [m for m in st['chat'] if m['text'] == 'سلام استاد']
+        check('namesake: a message under my name is unknown (null), not mine', twin and twin[0]['mine'] is None, st['chat'])
+        others = [m for m in st['chat'] if m['from'] == 'دکتر محمدی']
+        check('namesake: others\' messages are not mine', others and all(m['mine'] is False for m in others), others)
+        ctx.close()
         b.close()
     srv.shutdown()
     print('ALL PASS' if ok else 'SOME FAILED')

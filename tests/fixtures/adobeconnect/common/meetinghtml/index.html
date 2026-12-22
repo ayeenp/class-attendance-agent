@@ -3,7 +3,8 @@
      chat pod: as rendered in a real recording; attendee pod, status menu, poll pod: as built by the client's own code.
      Class names keep the real "<name>--<hash>" form. Audio plays through Web Audio like the real client (no <audio>).
      Timeline after entering: 0-8 s lobby "Waiting for Host"; 8 s host arrives, pods appear; 10 s teacher audio
-     (roll call, repeats every 35 s); 22 s three students type حاضر; 40 s three hands go up; 50 s a poll opens. -->
+     (roll call, repeats every 35 s); 22 s three students type حاضر; 40 s three hands go up; 50 s a poll opens.
+     localStorage fake.samename adds a namesake of the student (id 11) who writes «سلام استاد» when the host arrives. -->
 <html lang="en"><meta charset="utf-8"><title>html-meeting</title>
 <style>
 body{font:13px sans-serif;margin:0} .pod--2_NUXHfquySRNw_Ppy6ICI{border:1px solid #ccc;margin:6px;padding:6px;width:300px;display:inline-block;vertical-align:top}
@@ -67,6 +68,8 @@ const users = [
   { id: 9, n: 'مریم حسینی', role: 'viewer', st: [] }, { id: 10, n: 'رضا محمدی', role: 'viewer', st: [] },
   { id: 12, n: ME, role: 'viewer', st: [], me: true, guest: true },
 ];
+// localStorage fake.samename: another participant is shown under the student's own name (and writes in chat)
+if (localStorage.getItem('fake.samename')) users.splice(5, 0, { id: 11, n: ME, role: 'viewer', st: [] });
 const me = users.find(u => u.me);
 window.__fake = { users, actions: [] };
 function icon(s) { return `<svg viewBox="0 0 18 18" class="attendeeItemRightIcon---ZWaZnGKz4AtQPy0_Jtzx"><rect class="Us${s}AttendeePod18Cls-1" width="14" height="14"/></svg>`; }
@@ -147,6 +150,7 @@ function speak() { if (!buf) return setTimeout(speak, 500); if (ac.state === 'su
 setTimeout(() => {   // the host arrives
   document.getElementById('lobby').hidden = true; document.getElementById('container').hidden = false; drawPeople();
   post('دکتر محمدی', 'سلام، چند دقیقه دیگر شروع می‌کنیم');
+  if (localStorage.getItem('fake.samename')) post(ME, 'سلام استاد');   // the namesake, not the student
   setTimeout(speak, 2000); setInterval(speak, 35000);
   setTimeout(() => { post('علی رضایی', 'حاضر'); post('نیما احمدی', 'حاضر'); post('مریم حسینی', 'حاضر'); }, 14000);
   setTimeout(() => { for (const id of [7, 9, 10]) setStatus(users.find(u => u.id === id), 'RaiseHand', true); setStatus(users.find(u => u.id === 8), 'Agree', true); }, 32000);

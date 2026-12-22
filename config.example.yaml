@@ -1,11 +1,14 @@
 # Copy to config.yaml (it is git-ignored). SETUP.md walks an agent through filling it in.
 
 profile:
-  # Structured, or replace this whole block with one paragraph of plain text (profile: "I'm ... my ID is ...").
-  name: Alex Morgan                 # as the teacher says it
-  display_name: Alex Morgan         # exactly as it appears in the participant list
-  name_variants: [Alex, Mr. Morgan, Morgan]
-  student_id: "40112345"
+  # Every name the student may be called by (caa setup asks for each; caa doctor fails until all were asked).
+  first_name: Alex                  # in the class's own script (e.g. Persian)
+  last_name: Morgan
+  first_name_en: Alex               # in English (Latin) letters
+  last_name_en: Morgan
+  display_name: Alex Morgan         # the ONE name the agent types, so the class sees it (3-29 characters)
+  called_by: [Mr. Morgan, Morgan, Alexander]   # nickname, "Mr./Ms. X", family name alone, mispronunciations ([] = none)
+  student_id: "40112345"            # "" = none
   may_share: [student_id]           # facts the agent may post when the teacher asks everyone for them
   other: Second-year CS student.    # anything else useful, in plain words
 

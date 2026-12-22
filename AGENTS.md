@@ -23,24 +23,42 @@ without it.
 
 ## Set up (once)
 ```
-caa setup --name "<as the teacher says it>" --display-name "<exactly as in the participant list>" \
-  --name-variant "<nickname or how it gets mispronounced>" --student-id "<number>" --may-share student_id \
+caa setup --first-name "<in the class's script>" --last-name "<...>" --first-name-en "<Latin>" --last-name-en "<...>" \
+  --show native \
+  --called-by "<nickname>" --called-by "<Ms./Mr. family name>" --called-by "<a common mispronunciation>" \
+  --student-id "<number>" --may-share student_id \
   --language Persian --allow send_chat=auto --allow set_hand=tell --notify ntfy://<long-random-topic> \
   --rules "<the user's own rules in their words>"
 caa --json doctor --send-test --url "<class link>"   # repeat until "ok": true; each failed check has a "fix"
 ```
-`--display-name` is used twice: it is **the name the agent types when it enters as a guest** (Skyroom, Adobe Connect, BigBlueButton),
-so it is what the class will see in the participant list, and it is how the agent finds the student there. Use the
-name exactly as the user wants it shown (usually as the teacher knows it, in the class's script). `--name` is how the
-teacher says it; add other spellings with `--name-variant` (e.g. the Latin spelling).
+(`--show native` or `--show latin` picks which full name the class sees; `--display-name "<exact text>"` sets it directly.)
 
-Ask the user (one message): name as said and as shown, student number, what it may post by itself vs only tell them
-about, where to notify them (desktop or the free ntfy phone app), and any rules. Facts can also go in as plain words:
-`--profile-text "..."` plus `--display-name` (the display name is needed to recognise them in the room).
+**Identity: ask before the first join, every platform.** Ask the user for every name they may be recognised or called by:
+first and family name in the class's script (e.g. Persian) and in English letters; **which one the class should see**
+(`--show native|latin`, or an exact `--display-name`); their student number; and any other name the teacher uses
+(`--called-by`, repeatable: a nickname, a different first name, "Mr./Ms. X", the family name alone, common
+mispronunciations). "none" is a valid answer for the student number and `--called-by`. `caa setup` lists what is still
+missing (`identity_missing`, each with the question to ask) and `caa doctor` fails its `identity` check until every one
+was asked. All the names go to the listener and the decider as "names I may be called by"; **only the display name is
+typed** (Skyroom, Adobe Connect, BigBlueButton guest entry), so it is what the class sees. It must be 3-29 characters.
+
+The agent never finds the student in the room by name: every built-in platform marks the student's own participant
+(Skyroom `my-user` and `my-chat-msg`, Adobe Connect's "You" row, BigBlueButton's current-user row), and only that marker
+counts. That is what keeps it right when someone else is in the room under the same name (the user themselves on
+another device, or a classmate): their chat, hand and answers are not the student's, and the agent warns once (an
+`identity` event `same_name` and a notification). After joining it reads back the name the room shows for the student's
+own participant; if it differs from the display name it fixes it where the platform allows (Skyroom: its in-room name
+dialog, or a click on the student's own row) and otherwise tells the student (`identity` events `name_prompt`,
+`name_mismatch`, `rename`, `name_ok`; `status` shows `joined.me`, `joined.name_ok`, `joined.namesakes`).
+
+Ask the user (one message): the names above, what it may post by itself vs only tell them about, where to notify them
+(desktop, the free ntfy phone app, or their Mana's iMessage: [integrations/mana](integrations/mana/README.md)), and any
+rules. Other facts can go in as plain words with `--fact key=value`.
 Config lives in `~/.class-attendance-agent/config.yaml` (or `./config.yaml` in the current folder); `-c` picks another.
 
-`doctor` checks: the config, the key (one cheap call; a refused key fails here and the model checks are skipped), the
-three models (audio accepted, tools called), the browser it will use, notifications (`--send-test` really sends one, ask
+`doctor` checks: the config, the key (one cheap call; a refused key fails here and the model checks are skipped; an endpoint
+that cannot be reached, a proxy, or a SOCKS proxy without SOCKS support fails as a network problem with a network fix,
+not as a model setting), the three models (audio accepted, tools called), the identity (above), the browser it will use, notifications (`--send-test` really sends one, ask
 the user whether it arrived) and, with `--url <class link>` (or `class.url`), that the link answers (404 / 5xx fail) and
 which adapter handles it. Without a link the platform check is skipped, so pass `--url` once you have it.
 
@@ -89,7 +107,7 @@ caa --json report                                  # after class: taught, announ
 |---|---|
 | `state` | `starting` (opening the class) · `queued` (waiting for the teacher / host) · `needs_sign_in` (no guest entry) · `in_room` · `rejoining` (dropped out of the room, entering again) · `ended` · `error` (could not join, or the run crashed) |
 | `ok` | false only when `state` is `error`; then `error` and `fix` say why (exit code 1) |
-| `joined` | `{ok, state, platform, me, me_found, detail}`: `ok` = it got into the room; `me` = the user's name as found in the participant list |
+| `joined` | `{ok, state, platform, me, me_found, me_by, name_ok, namesakes, detail}`: `ok` = it got into the room; `me` = the name the room shows for the student's own participant; `me_by` = `marker` (the platform's own "this is me") or `name` (an adapter without markers); `name_ok` = it equals the display name; `namesakes` = others shown with the same or a similar name |
 | `platform`, `class` | adapter name; class name (from `--class-name`, the page title, or the link) |
 | `checks`, `wakes` | listen/look cycles (~every 4 s); times the decider was asked |
 | `skips`, `skips_by_reason` | a check reached the threshold but the decider was not asked: `cooldown` (right after a wake) or `already_handled` (same cue as one handled, nothing new; the student's own name is never skipped this way) |
@@ -102,7 +120,7 @@ caa --json report                                  # after class: taught, announ
 `caa events` prints every event kind except `check` (the every-4-s cycle; add `--checks`, or name it in `--kinds`).
 `--kinds a,b` filters first, then `--limit N` keeps the last N of those. An unknown kind is an error that lists the
 valid ones: `session_start, join, speech, chat, status, presence, screen, check, wake, skip, decision, action,
-suggestion, notify, note, error, session_end`. To tell "handled" from "missed": every high check is either a `wake`
+suggestion, notify, identity, note, error, session_end`. To tell "handled" from "missed": every high check is either a `wake`
 (followed by a `decision`) or a `skip` with its `reason`. Fields of each: [docs/LOGS.md](docs/LOGS.md).
 `--follow` keeps printing until the session ends, then exits 0; while nothing happens it prints a
 `{"kind": "heartbeat", "state": ...}` line every `--heartbeat` seconds (default 30, 0 = off); `--timeout N` stops
@@ -118,8 +136,10 @@ What the user sees:
   channel only `about: "you"` events are logged (with `delivered: false`).
 
 ## Platforms
-`caa adapter list` shows the installed ones and their actions. **Skyroom** is fully built in: the class link is enough;
-it enters as a guest under `--display-name` (typed into Skyroom's hidden nickname field), waits in the queue and starts
+`caa adapter list` shows the installed ones and their actions. **Skyroom** is fully built in: the class link is enough
+(`vc.<uni>/ch/<room>`, Sharif's `vc.sharif.edu/<term>-<id>`, skyroom.online, and other Skyroom servers from their page);
+it enters as a guest under `--display-name` (typed into Skyroom's hidden nickname field, and into the name dialog
+Skyroom opens inside the room when the guest has no saved name), waits in the queue and starts
 when the teacher opens the room. Skyroom does not always let guests who were already waiting in, so after
 `class.queue_recheck_s` (default 300, 0 = never) in the queue it opens the room again. When the student drops out of the
 room ("reload the page", back on the login page, or no word from the server for 180 s) it enters again by itself
@@ -147,7 +167,9 @@ caa --json adapter test --url "<class link>"                       # read-only: 
 Your adapters live in `~/.class-attendance-agent/adapters/` (outside the git checkout, so `git pull` never touches them;
 a file there with a built-in's name replaces it). Contract: `adapters/INTERFACE.md`. `adapter test` is `ok: true` only
 (`adapter_ok`) when the template marker is gone, participants are found, the student is found (`me_found`,
-`me_as_shown` = their name as the room shows it) and state() does not throw; otherwise `hints` says what is missing.
+`me_as_shown` = their name as the room shows it, `me_by` = `marker` or `name`) and state() does not throw; otherwise
+`hints` says what is missing. `name_ok`, `namesakes` and `warnings` report a shown name that differs from the display
+name, others with a similar name, an open name dialog, and an adapter that does not mark the student's own row.
 Audio is reported separately (`audio_ok`, `audio_hints`: "click once in the tab" when the browser blocks sound,
 "reload the tab once" when it was open before caa attached): silence alone does not fail the test. It loads the
 adapter and the recorder into the page's JavaScript but never clicks or runs an action; test actions only with the
@@ -155,6 +177,11 @@ user's OK. Skyroom, Adobe Connect and BigBlueButton tabs are not in the room unt
 the display name then appears in the participant list, exactly like a real join; `--join-timeout` seconds, default 120)
 to see the in-room state. Platforms that do not join by themselves need the user (or you, with their OK) to be in the
 room in that tab: use attach mode.
+
+## Notifications to a Mana user's iMessage (optional)
+A Mana user can get every notification as an iMessage from their own Mana: their Mana runs a small relay
+(`integrations/mana/`, set up once by their Mana) and gives them one `jsons://...` URL for `caa setup --notify`. Nothing
+in caa depends on it; Apprise stays the default for everyone else. Steps: [integrations/mana/README.md](integrations/mana/README.md).
 
 ## Permissions
 `caa allow` (no arguments) lists the permissions, the valid action names (from the installed adapters) and the levels.
@@ -164,7 +191,7 @@ hides the action. Applies from the next join.
 
 ## Needs the user's OK first
 Turning an action to `auto`, testing any action in a real class, `adapter test --join` on a real class (they appear in
-it), and sharing their student number.
+it), and sharing their student number. The agent renames itself only to make the room show the display name the user chose.
 
 ## Exit codes
 | code | when |

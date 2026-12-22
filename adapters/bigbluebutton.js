@@ -7,6 +7,7 @@
 // @match ^https?://[^/]+/b/[a-z0-9]{3}(-[a-z0-9]{3,6}){2,3}/?([?#]|$)
 // @match ^https?://[^/]*(bbb|bigbluebut+on)[^/]*/
 // @detect document.querySelector('[data-test="userListItem"], [data-test="userListItemCurrent"], [data-test="audioModal"], [data-test="guestMessage"], #joinFormName, .join-meeting-btn, input[name$="[join_name]"]') || /bigbluebutton|greenlight/i.test(document.title + ' ' + ((document.querySelector('meta[name="description"], meta[name="application-name"]') || {}).content || ''))
+// Self marker: my own participant row is [data-test=userListItemCurrent]; the agent finds itself only by it.
 // @detect-html bigbluebutton|bigbluebuton|/html5client/|greenlight|id="joinFormName"|join-meeting-btn|\[join_name\]
 //
 // Where every selector comes from (Dec 2026; details in docs/BIGBLUEBUTTON.md). READ from the client's own source
@@ -61,7 +62,7 @@ window.__caAdapter = (() => {
   function people() {
     const out = [], idx = {}; let me = null;
     for (const row of q('[data-test="userListItem"], [data-test="userListItemCurrent"]')) {
-      const name = rowName(row); if (!name || idx[name]) continue;
+      const name = rowName(row); if (!name) continue;
       const av = row.querySelector('[data-test="moderatorAvatar"], [data-test="viewerAvatar"], [data-test="userAvatar"], [data-test-avatar]');
       const status = avatarStatus(av);
       if (row.querySelector('[data-test="moderatorAvatar"]')) status.push('moderator');
@@ -69,12 +70,16 @@ window.__caAdapter = (() => {
       const rest = txt(row).replace(name, '');
       if (/\b(moderator)\b|مدیر/i.test(rest) && !status.includes('moderator')) status.push('moderator');
       if (/\bguest\b|مهمان/i.test(rest)) status.push('guest');
-      if (row.getAttribute('data-test') === 'userListItemCurrent') me = name;
-      idx[name] = { name, status }; out.push(idx[name]);
+      const self = row.getAttribute('data-test') === 'userListItemCurrent';   // my own row, BBB's marker
+      if (self && me === null) me = name;
+      const key = name + (self ? ' #me' : '');
+      if (idx[key]) continue;
+      idx[key] = { name, status, self }; out.push(idx[key]);
     }
     for (const r of q('[id^="raised-hand-index-"]')) {   // 3.0: raised hands are listed apart from the user list
       const n = txt(r.querySelector('span') || r).replace(YOU, '');
-      const p = idx[n] || out.find(x => n && x.name === n);
+      const self = /[(（]\s*(you|شما|me|من)\s*[)）]/i.test(txt(r));
+      const p = out.find(x => n && x.name === n && x.self === self) || idx[n];
       if (p && !p.status.includes('hand raised')) p.status.unshift('hand raised');
     }
     return { participants: out, me };
@@ -87,19 +92,24 @@ window.__caAdapter = (() => {
     if (!n || n === head) return null;
     return txt(n.querySelector('span') || n).replace(/\s*\((offline|آفلاین)\)\s*$/i, '');
   }
-  function chat() {
+  function chat(p) {
+    // BigBlueButton marks no chat message as mine: one is mine when the sender is my own name and nobody else in the
+    // room has that name; with a namesake in the room it is unknown (null) and the agent decides from what it typed
+    p = p || people();
+    const namesakes = p.participants.filter(x => !x.self && x.name === p.me).length;
+    const mine = f => p.me && f === p.me ? (namesakes ? null : true) : false;
     const out = []; let from = '';
     const items = q('[data-test="chatMessageItem"]');
     if (items.length) {
       for (const it of items) {
         from = senderOf(it) || from;
         const t = txt(it.querySelector('[data-test="messageContent"], [data-test="chatUserMessageText"]'));
-        if (t) out.push({ from, text: t });
+        if (t) out.push({ from, text: t, mine: mine(from) });
       }
     } else {
       for (const it of q('[data-test="msgListItem"]')) {
         from = senderOf(it) || from;
-        for (const p of q('[data-test="chatUserMessageText"]', it)) { const t = txt(p); if (t) out.push({ from, text: t }); }
+        for (const m of q('[data-test="chatUserMessageText"]', it)) { const t = txt(m); if (t) out.push({ from, text: t, mine: mine(from) }); }
       }
     }
     return out.slice(-15);
@@ -145,7 +155,7 @@ window.__caAdapter = (() => {
   function handState() {   // true / false from my own controls, else null
     if (first('[data-test="lowerHandBtn"], [data-test="lowerHandLabel"]')) return true;
     if (first('[data-test="raiseHandBtn"], [data-test="raiseHandLabel"]')) return false;
-    const p = people(), mine = p.participants.find(x => x.name === p.me);
+    const mine = people().participants.find(x => x.self);
     return mine ? mine.status.includes('hand raised') : null;
   }
   async function openReactions() {
@@ -167,7 +177,7 @@ window.__caAdapter = (() => {
     name: 'bigbluebutton',
     state() {
       const p = people();
-      return { me: p.me, participants: p.participants, chat: chat(), notes: notes() };
+      return { me: p.me, participants: p.participants, chat: chat(p), notes: notes() };
     },
     actions: {
       send_chat: {

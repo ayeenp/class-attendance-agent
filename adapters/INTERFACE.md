@@ -13,12 +13,16 @@ window.__caAdapter = {
   // Called every ~4 s. Must be fast, must never click or change anything. Return what a person would see.
   state() {
     return {
-      me: 'My Name',                      // my display name in the room, if the page shows it (else null)
+      me: 'My Name',                      // the name the room shows for MY OWN participant, from the platform's own
+                                          // "this is me" marker (a row class, a "(You)" label), never matched by name
       participants: [                     // everyone in the room
-        { name: 'Sara K', status: ['hand raised'] },   // any short visible states: 'hand raised', 'thumbs up',
-        { name: 'My Name', status: [] },               // 'away', 'speaking'... whatever this platform has
+        { name: 'Sara K', status: ['hand raised'], self: false },   // any short visible states: 'hand raised',
+        { name: 'My Name', status: [], self: true },                // 'thumbs up', 'away'... self: true on MY row only
+        { name: 'My Name', status: [], self: false },               // a namesake: another person, same name
       ],
-      chat: [ { from: 'Sara K', text: 'present' } ],   // last ~15 public chat messages, oldest first
+      chat: [ { from: 'Sara K', text: 'present', mine: false } ],   // last ~15 public chat messages, oldest first;
+                                          // mine: true / false from the platform's own marker, null when it cannot tell
+      name_prompt: false,                 // optional: true while the room asks for my name (its name dialog is open)
       notes: '',                          // anything else on screen that may ask for a response, as short text:
                                           // an open poll, an attendance popup, a quiz banner. '' when nothing.
       dropped: null,                      // optional: a short reason when the page shows the student is no longer in
@@ -52,10 +56,18 @@ window.__caAdapter = {
 ```
 
 Things that matter:
-- **Identity.** Return `me` (the student's own name as shown) when the page marks it (e.g. "(You)"). Otherwise the runner
-  matches `profile.display_name` literally (case-insensitive; a trailing "(You)"/"(me)" on a participant name is ignored);
-  `caa adapter test` reports `me_found`. Return names without such suffixes when you can. If chat shows the student as
-  "You", that is fine.
+- **Identity: mark yourself, never match by name.** Someone else can be in the room under the student's name (the
+  student on another device, a classmate). So set `self: true` on the student's own participant, and `me` to its shown
+  name, from whatever the platform uses to mark the current user (Skyroom `row.user-row.my-user`, Adobe Connect
+  `#attendeeItemYou-<id>`, BigBlueButton `[data-test=userListItemCurrent]`), and `self: false` on every other row. For chat,
+  set `mine` from the platform's marker when it has one (Skyroom `div.chat-msg.my-chat-msg`); without one, `mine: true`
+  only when the sender is the student's shown name and no other participant has it, else `null` (the runner then counts
+  a message as mine only if it typed that text itself). Once any participant has a `self` key (or `me` is set), the
+  runner uses only these markers. An adapter without them still works: the runner then matches the profile's names
+  (case-insensitive; a trailing "(You)"/"(me)" is ignored) and says so in the log. Return names without such suffixes.
+  `caa adapter test` reports `me_found`, `me_by` (`marker` or `name`), `name_ok` and `namesakes`.
+- **Name prompts.** If the room can ask for the student's name after entering (Skyroom does), return `name_prompt: true`
+  while it is open; the runner fills it with the display name through the platform's helper (`platforms.NAME_FIX`).
 - **Action names the decider knows well.** Any name works (each action is offered as a tool with its description), but
   these are the conventions the built-in adapters and the permissions use:
 

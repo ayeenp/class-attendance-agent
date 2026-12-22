@@ -8,7 +8,10 @@
 Dropping a new <name>.js with these lines into adapters/ (built in) or ~/.class-attendance-agent/adapters/ (your own,
 kept out of the git checkout; `caa adapter new` writes there) makes it a supported platform; no Python change needed.
 A user adapter with the same name as a built-in one replaces it.
-Platforms with a join helper below can also enter the room by themselves (Skyroom, Adobe Connect, BigBlueButton)."""
+Platforms with a join helper below can also enter the room by themselves (Skyroom, Adobe Connect, BigBlueButton).
+Each join helper types the student's chosen display name and, once in, reads back the name the room shows for the
+student's own participant (found by the platform's own "this is me" marker, never by name) and logs it when it differs.
+NAME_FIX helpers fill a name prompt the room opens after entry, or rename the student where the platform allows it."""
 import os, re, time
 
 ADAPTERS = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'adapters'))
@@ -125,13 +128,43 @@ def find(adapter):
 
 
 def resolve(adapter, url, page=None):
-    """adapter: 'auto', a platform name, or a path to a .js file."""
+    """adapter: 'auto', a platform name, or a path to a .js file. Auto: the link (@match), then the open page (@detect),
+    then the page's HTML (@detect-html)."""
     if adapter and adapter != 'auto':
         p = find(adapter)
         if p:
             return p
         raise AdapterNotFound('adapter %r not found. Installed: %s' % (adapter, ', '.join(x['name'] for x in available())))
-    return by_url(url) or (by_page(page) if page else None)
+    found = by_url(url) or (by_page(page) if page else None)
+    if not found and page is not None:
+        try:
+            found = by_html(page.content()[:400000])
+        except Exception:
+            pass
+    return found
+
+
+def same_name(a, b):
+    """Two display names that are the same once case, spacing and Arabic/Persian letter forms are ignored."""
+    return bool(a and b) and norm_name(a) == norm_name(b)
+
+
+def norm_name(n):
+    n = (n or '').replace('\u064a', '\u06cc').replace('\u0649', '\u06cc').replace('\u0643', '\u06a9').replace('\u200c', ' ')
+    n = re.sub(r'[\u064b-\u0652\u0670\u0640]', '', n)   # harakat, tatweel
+    return re.sub(r'\s+', ' ', n).strip().casefold()
+
+
+def shown_report(platform, shown, name, log):
+    """Log the name the room shows for the student's own participant. Returns the join result suffix."""
+    if not shown:
+        log('%s: in the room; the room does not show my own name yet' % platform)
+        return ''
+    if name and not same_name(shown, name):
+        log('%s: in the room as "%s", not "%s"' % (platform, shown, name))
+        return ' (shown as "%s")' % shown
+    log('%s: in the room as "%s"' % (platform, shown))
+    return ''
 
 
 # ---------- join helpers: enter the room without the student ----------
@@ -140,16 +173,88 @@ SKY_IN_ROOM = """() => { const r = document.getElementById('page_room');
   return r ? !!r.offsetParent : document.querySelectorAll('row.user-row').length > 0; }"""
 SKY_ME = """() => { const n = document.querySelector('row.user-row.my-user .user-nickname');
   return n ? (n.title || n.innerText || '').trim() : null; }"""
+# Skyroom's own name prompt (Conference.DlgNickname): a dialog "div.dialog.dlg-nickname" titled «نام و نام خانوادگی» /
+# "Nickname" with one text input; Enter or its OK button saves (3-29 characters). Skyroom opens it right after a guest
+# enters without a saved nickname (until then the guest is shown as "user-<id>"), and when the student clicks their own
+# name in the participant list (that is how a guest renames).
+SKY_NAME_DLG = ('div.dialog.dlg-nickname:not(.hidden) input[type=text], '
+                'div.dialog:not(.hidden):has(.dialog-title :text-matches("نام و نام خانوادگی|^\\s*nickname\\s*$", "i")) input[type=text]')
+
+
+def _sky_dialog(page):
+    loc = page.locator(SKY_NAME_DLG)
+    for i in range(min(loc.count(), 5)):
+        if loc.nth(i).is_visible():
+            return loc.nth(i)
+    return None
+
+
+def fix_name_skyroom(page, name, log, rename=False):
+    """Fill Skyroom's in-room name prompt with `name` if it is open; with rename=True open it first by clicking the
+    student's own row (row.user-row.my-user). Returns 'filled', 'renamed', 'no prompt', 'cannot: ...'."""
+    if not name:
+        return 'cannot: no display name set'
+    if not 2 < len(name.strip()) < 30:
+        return 'cannot: Skyroom accepts names of 3 to 29 characters'
+    box = _sky_dialog(page)
+    opened = False
+    if not box and rename:
+        own = page.locator('row.user-row.my-user .user-nickname')
+        if not own.count():
+            return 'cannot: my own row is not in the participant list'
+        own.first.click(); opened = True
+        for _ in range(10):
+            time.sleep(0.3); box = _sky_dialog(page)
+            if box:
+                break
+        if not box:
+            return 'cannot: Skyroom did not open its name dialog (renaming may be off for this room)'
+    if not box:
+        return 'no prompt'
+    box.fill(name.strip()); box.press('Enter'); time.sleep(0.8)
+    if _sky_dialog(page):   # Enter did not close it: press the dialog's own OK button
+        btn = page.locator('div.dialog.dlg-nickname:not(.hidden) button, div.dialog:not(.hidden):has(input[type=text]) button')
+        for i in range(min(btn.count(), 6)):
+            b = btn.nth(i)
+            if b.is_visible() and re.search(r'تأیید|تایید|ok|ثبت|ذخیره', b.inner_text() or '', re.I):
+                b.click(); time.sleep(0.8); break
+    left = _sky_dialog(page)
+    if left:
+        return 'cannot: the name dialog did not accept "%s"' % name
+    log('Skyroom: %s the name in the room\'s name dialog: %s' % ('changed' if opened else 'typed', name))
+    return 'renamed' if opened else 'filled'
+
+
+def settle_skyroom_name(page, name, log, wait_s=20):
+    """Right after entry: fill the name prompt if Skyroom opens it, then check the name the room shows for my own row
+    (row.user-row.my-user); rename once through that row if it still differs. Returns the shown name (or None)."""
+    t0 = time.time(); shown = None; renamed = False
+    while time.time() - t0 < wait_s:
+        if _sky_dialog(page):
+            fix_name_skyroom(page, name, log)
+        shown = page.evaluate(SKY_ME)
+        if shown and (not name or same_name(shown, name)):
+            return shown
+        if shown and not renamed and time.time() - t0 > 6 and not _sky_dialog(page):
+            renamed = True
+            r = fix_name_skyroom(page, name, log, rename=True)
+            if r.startswith('cannot'):
+                log('Skyroom: ' + r)
+        time.sleep(1)
+    return shown
 SKY_QUEUE = re.compile(r'اپراتور|operator|\bصف\b|\bqueue\b', re.I)   # not صفحه (page)
 
 
-def join_skyroom(page, name, log, timeout_s=1800, state=None, url=None, queue_recheck_s=300):
+def join_skyroom(page, name, log, timeout_s=1800, state=None, url=None, queue_recheck_s=300, settle_s=20, **_):
     """Guest entry on Skyroom rooms (vc.<university>/ch/<room>, skyroom.online/ch/...). Waits in the queue until the
     teacher (operator) opens the room. Never enables mic or camera. If the room only allows signed-in users, the student
     signs in once in the opened window; the session is kept in the browser profile.
     Guest name: Skyroom keeps its nickname field (#nickname) hidden and fills it with the name of the last visit; a plain
     click on Guest enters under that name, or one Skyroom makes up. A shift-click on Guest shows the field, so the name is
-    typed there first. The name the room shows for the student is logged once in.
+    typed there first. Some Skyroom versions show no such field and instead open a name dialog inside the room (the
+    guest is "user-<id>" until it is answered): that dialog is filled too, for settle_s seconds after entry (the agent
+    keeps watching for it later). The name the room shows for the student's own row (row.user-row.my-user) is read back
+    and logged; if it still differs, the student's own row is clicked to rename.
     Queue: Skyroom does not always let guests who are already waiting in when the teacher arrives, so after
     queue_recheck_s seconds in the queue the room is opened again (url, else the tab's own address; 0 = never)."""
     t0 = time.time(); said = set(); queued_since = None
@@ -159,17 +264,10 @@ def join_skyroom(page, name, log, timeout_s=1800, state=None, url=None, queue_re
     while time.time() - t0 < timeout_s:
         try:
             if page.evaluate(SKY_IN_ROOM):
-                shown = None
-                for _ in range(5):   # the participant list fills in a moment after the room opens
-                    shown = page.evaluate(SKY_ME)
-                    if shown:
-                        break
-                    time.sleep(1)
-                if shown and name and shown.lower() != name.strip().lower():
-                    log('Skyroom: in the room as "%s", not "%s": the guest name could not be set' % (shown, name))
-                elif shown:
-                    log('Skyroom: in the room as "%s"' % shown)
-                return 'joined'
+                # the name is set in two places: the hidden #nickname before entry (below), and Skyroom's own name
+                # dialog that may open inside the room; then read back what the room shows for my own row
+                shown = settle_skyroom_name(page, name, log, settle_s)
+                return 'joined' + shown_report('Skyroom', shown, name, log)
             guest = page.locator('#btn_guest')
             if guest.count() and guest.first.is_visible():
                 queued_since = None
@@ -226,6 +324,11 @@ AC_ROOM = """() => { const f = document.querySelector('#html-meeting-frame'); le
   const pods = [...d.querySelectorAll('[id^="connectPod"], [id^="attendeeItemDiv-"], #chatPod')].filter(e => e.getClientRects().length).length;
   const t = ((d.body && d.body.innerText) || '') + ' ' + ((document.body && document.body.innerText) || '');
   return { pods, frame: !!f, recording: !!d.querySelector('#play-recording-shim-button'), text: t.slice(0, 3000) }; }"""
+AC_ME = """() => { const f = document.querySelector('#html-meeting-frame'); let d = document;
+  try { if (f && f.contentDocument && f.contentDocument.body) d = f.contentDocument; } catch (e) {}
+  const you = d.querySelector('[id^="attendeeItemYou-"]'); if (!you) return null;
+  const n = d.getElementById('attendeeItemUserNameSpan-' + you.id.slice('attendeeItemYou-'.length));
+  return n ? (n.innerText || n.textContent || '').trim() : null; }"""
 AC_LOBBY = re.compile(r'waiting for host|has not yet started|once the host arrives|request to enter has been sent|'
                       r'placed on hold|منتظر (میزبان|استاد|ورود)|هنوز شروع نشده|درخواست ورود', re.I)
 AC_BROWSER = re.compile(r'continue in (this )?browser|open in (the )?browser|join (in|from) (the |this )?browser|'
@@ -253,7 +356,13 @@ def join_adobeconnect(page, name, log, timeout_s=1800, state=None, **_):
         try:
             st = page.evaluate(AC_ROOM)
             if st['pods'] and not st['recording']:
-                return 'joined'
+                shown = None
+                for _ in range(8):   # the attendee list fills in a moment after the room opens
+                    shown = page.evaluate(AC_ME)
+                    if shown:
+                        break
+                    time.sleep(1)
+                return 'joined' + shown_report('Adobe Connect', shown, name, log)
             if st['recording']:
                 return 'joined (this link is a recording)'
             # 1. launch page: pick the browser, never the app
@@ -297,10 +406,11 @@ def join_adobeconnect(page, name, log, timeout_s=1800, state=None, **_):
                 radio = first_visible('#guestEntry')
                 if radio and not radio.is_checked():
                     radio.click(); say('guest', 'Adobe Connect: entering as guest'); time.sleep(1)
-                if not guest_name.input_value():
-                    if not name:
+                if not name:
+                    if not guest_name.input_value():
                         say('noname', 'Adobe Connect: no name to enter as guest (caa setup --display-name ...)')
                         time.sleep(3); continue
+                elif not same_name(guest_name.input_value(), name):   # empty, or a name from an earlier visit
                     guest_name.fill(name); say('name', 'Adobe Connect: typed guest name ' + name)
                 enter = first_visible('#btnEnter, [name=btnEnter], form[name=contentForm] [type=submit], '
                                       'form[name=contentForm] button:not([type=button])')
@@ -334,6 +444,10 @@ BBB_CLIENT = """() => { const v = e => !!(e && (e.offsetParent || e.getClientRec
     guest: !!one('[data-test="guestMessage"]'), ended: !!one('[data-test="meetingEndedModal"]'),
     error: (one('[data-test="errorScreenMessage"]') || {}).innerText || '',
     password: !!one('input[type=password]'), text: t }; }"""
+BBB_ME = """() => { const r = document.querySelector('[data-test="userListItemCurrent"]'); if (!r) return null;
+  const a = (r.getAttribute('aria-label') || '').trim();
+  const s = [...r.querySelectorAll('span')].find(x => !x.closest('[data-test$="Avatar"], [data-test-avatar]') && (x.innerText || '').trim());
+  return (a || (s ? s.innerText : '') || '').replace(/\s*[(（]\s*(you|شما|me|من)\s*[)）]\s*$/i, '').trim() || null; }"""
 BBB_LOBBY = re.compile(r'wait for a moderator|waiting queue|waiting for approval|guest lobby|has not started yet|'
                        r"hasn't started yet|automatically join|منتظر بمانید تا مدیر|صف انتظار|اتاق انتظار|هنوز شروع نشده|"
                        r'به طور خودکار به آن خواهید پیوست|منتظر (شروع|تایید|تأیید)', re.I)
@@ -348,7 +462,7 @@ BBB_NOT_BTN = re.compile(r'sign ?in|log ?in|sign ?up|register|ثبت ?نام|ح�
                          r'میکروفون|دوربین|وبکم|اشتراک', re.I)
 
 
-def join_bigbluebutton(page, name, log, timeout_s=1800, state=None):
+def join_bigbluebutton(page, name, log, timeout_s=1800, state=None, **_):
     """Guest entry on BigBlueButton: Greenlight v3 rooms (/rooms/<id>/join), Greenlight v2 rooms (/b/<id>), an
     Iranian provider's or university's own join page (a name box and a "ورود"/"پیوستن"/"Join" button) and direct
     client links (/html5client/..., /bigbluebutton/api/join?...). Types the guest name, ticks the recording notice when
@@ -367,11 +481,17 @@ def join_bigbluebutton(page, name, log, timeout_s=1800, state=None):
                 return loc.nth(i)
         return None
     def fill_name(box):
-        if box.is_disabled() or box.input_value():
-            return False
+        cur = box.input_value()
         if not name:
-            say('noname', 'BigBlueButton: no name to enter as guest (caa setup --display-name ...)'); return False
-        box.fill(name); say('name', 'BigBlueButton: typed guest name ' + name); return True
+            if not cur:
+                say('noname', 'BigBlueButton: no name to enter as guest (caa setup --display-name ...)')
+            return False
+        if same_name(cur, name):
+            return False
+        if box.is_disabled() or box.get_attribute('readonly') is not None:
+            say('fixedname', 'BigBlueButton: the join page fixes the name to "%s" (signed in?); it cannot be changed here' % cur)
+            return False
+        box.fill(name); say('name', 'BigBlueButton: typed guest name ' + name); return True   # empty, or a stale name
     while time.time() - t0 < timeout_s:
         try:
             st = page.evaluate(BBB_CLIENT)
@@ -394,7 +514,7 @@ def join_bigbluebutton(page, name, log, timeout_s=1800, state=None):
                         page.keyboard.press('Escape')
                     log('BigBlueButton: this room offers only the microphone for audio, which the agent never uses; '
                         'entered without class audio (chat and participants only)')
-                    return 'joined (no audio: the room offers only the microphone)'
+                    return 'joined (no audio: the room offers only the microphone)' + shown_report('BigBlueButton', page.evaluate(BBB_ME), name, log)
                 time.sleep(1); continue
             if st['guest'] or (not (st['users'] or st['chat']) and BBB_LOBBY.search(st['text'])
                                and not page.locator('#joinFormName, input[name$="[join_name]"]').count()):
@@ -405,14 +525,14 @@ def join_bigbluebutton(page, name, log, timeout_s=1800, state=None):
             if st['users'] or st['chat']:
                 in_room_since = in_room_since or time.time()
                 if st['audio']:
-                    return 'joined'
+                    return 'joined' + shown_report('BigBlueButton', page.evaluate(BBB_ME), name, log)
                 if st['joinAudio'] and not asked_audio and time.time() - in_room_since > 6:
                     asked_audio = True   # the dialog was closed or never shown: open it once to pick Listen only
                     first_visible('[data-test="joinAudio"]').click(); say('joinaudio', 'BigBlueButton: opened the audio dialog')
                     time.sleep(2); continue
                 if time.time() - in_room_since > 25:
                     log('BigBlueButton: in the room, but no audio connected (no listen-only option appeared)')
-                    return 'joined (no audio connected)'
+                    return 'joined (no audio connected)' + shown_report('BigBlueButton', page.evaluate(BBB_ME), name, log)
                 time.sleep(1); continue
             if client:   # the client is still loading: never type into or press anything else there
                 time.sleep(2); continue
@@ -475,3 +595,6 @@ def join_bigbluebutton(page, name, log, timeout_s=1800, state=None):
 
 
 JOIN = {'skyroom': join_skyroom, 'adobeconnect': join_adobeconnect, 'bigbluebutton': join_bigbluebutton}
+# in-room name fixes: Skyroom guests can answer its name prompt and rename themselves; Adobe Connect and BigBlueButton
+# guests cannot rename after entry (the name is fixed at the join page), so a wrong name there is only reported
+NAME_FIX = {'skyroom': fix_name_skyroom}

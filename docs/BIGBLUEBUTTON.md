@@ -77,3 +77,10 @@ microphone-only room) with a guest lobby, the audio dialog, a roll call naming Â
 wave, hands, reactions, a poll (typed in 2.7) and an activity check. Full run with the models: serve the folder
 (`python -m http.server 8000 -d tests/fixtures/bigbluebutton`), then `caa setup --headless true ...` and
 `caa join http://127.0.0.1:8000/rooms/abc-xyz-123/join --until 2m`.
+
+## Identity
+The agent types the display name on the join page (over a remembered one; a name fixed by a sign-in is reported) and,
+once in, reads back the name of its own row (`[data-test=userListItemCurrent]`), never matching by name. Guests cannot
+rename themselves after entering, so a different shown name (for example an API join link that carries another
+`fullName`) is reported to the student. Chat has no "mine" marker: a message is the student's own only when no one else
+in the room has that name (else, only text the agent typed).

@@ -66,3 +66,10 @@ Chrome or `python -m playwright install chromium`).
 iframe, Web Audio roll call naming «سارا کریمی», a chat wave, hands, a poll). `python tests/test_adobeconnect.py` checks
 join, state and every action (no models). Full run: serve the folder (`python -m http.server -d tests/fixtures/adobeconnect`),
 then `caa setup --browser launch --headless true ...`, `caa join http://127.0.0.1:8000/myclass/ --until 2m`.
+
+## Identity
+The agent types the display name into the guest form (over a name the browser remembers) and, once in, reads back the
+name of its own attendee row (`#attendeeItemYou-<id>`, the client's "You" marker), never matching by name. Guests
+cannot rename themselves after entering, so a different shown name is reported to the student. Chat has no "mine"
+marker: a message is the student's own only when no one else in the room has that name (else, only text the agent
+typed).

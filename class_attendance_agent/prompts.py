@@ -1,5 +1,6 @@
 """Prompts, built from the user's config."""
 import json
+from . import identity
 
 ROOM = 'You watch the chat and participant list of a live online class for a student who is away. Below are the changes in the last ~30 seconds. Lines starting with -Ns are NEW; the "old chat" line is history, ignore it.\nQuestion: are SEVERAL classmates (3 or more) right now giving the same kind of response, which usually means the teacher asked everyone for it, so the student should probably respond too? Examples of YES: several people typing the same word (like "present", "here", "حاضر"), several different people each posting a number of the same kind (student IDs), several people getting the same status (hands up, a reaction), or a prompt on screen asking for a response. NO: no new lines, normal chatter, one or two people.\nReply with one number from 0 to 1: your probability of YES. Nothing else.\n\nChanges:\n%s'
 
@@ -8,9 +9,10 @@ def _who(cfg):
     p = cfg.get('profile') or {}
     if isinstance(p, str):
         return 'the student described here: ' + p
-    names = [p.get('name'), p.get('display_name')] + list(p.get('name_variants') or [])
-    names = [n for n in dict.fromkeys(n for n in names if n)]
-    return 'the student ' + ' / '.join(names) if names else 'the student'
+    n = identity.names(cfg)
+    if not n['all']:
+        return 'the student'
+    return 'the student shown in the room as "%s" (names the teacher may call them by: %s)' % (n['display'], ' / '.join(n['all']))
 
 
 def listener(cfg, state):
@@ -49,5 +51,9 @@ def decider(cfg):
             'few minutes (e.g. your "present" is in the chat), do not post again; if the teacher keeps calling the name, '
             'notify_student once instead. Don\'t repeat anything in already_done_by_me (and do not tell the student again about '
             'something already told, such as a poll that is still open). Most wakes need nothing: then call '
-            'no_action. Be fast: one or two tool calls. Always respond with tool calls, never plain text.\n\nThe student\'s own '
+            'no_action. Who is who: my_name_in_room is the name the room shows for the student\'s own participant, found by the '
+            'platform\'s own "this is me" marker; chat lines with "mine": true are the student\'s own (posted by you). Anyone '
+            'in namesakes_in_room has the same or a similar name but is another person: their messages, hands and answers '
+            'are not the student\'s, and a call of that name may be for either of them (if unsure, notify_student). '
+            'Be fast: one or two tool calls. Always respond with tool calls, never plain text.\n\nThe student\'s own '
             'rules:\n%s' % (_who(cfg), c.get('platform', 'online class'), c.get('language', 'its language'), cfg.get('rules') or '(none)'))

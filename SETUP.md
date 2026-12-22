@@ -13,26 +13,34 @@ yourself. Never do anything visible in a class (post, raise a hand, react) witho
    (`caa` works while that venv is active; in a new shell activate it again or call `.venv/bin/caa`.)
    You need Chrome, Edge or another Chromium browser; if none is installed: `python -m playwright install chromium`.
    On a machine without a display (a server, a container) the browser must run headless: add `--headless true` in step 3.
-2. **Ask the user, in one message:** their name as the teacher says it and exactly as it shows in the participant list
-   (plus nicknames / common mispronunciations); student number; anything else it may need, in their own words, and which
-   facts it may post when the teacher asks everyone; the class platform, language, link and end time; what it may do by
-   itself vs only tell them about (default: only tell, except answering roll call in chat if they agree); where to notify
-   them (desktop, or the free ntfy phone app with a long random topic).
-3. **Write the config:** `caa setup --name ... --display-name ... --student-id ... --may-share student_id --language ...
+2. **Ask the user, in one message:** every name they may be recognised or called by: first and family name in the
+   class's own script (e.g. Persian) and in English letters; **which of them the class should see** when the agent
+   enters (the display name, 3-29 characters); their student number; any other name the teacher calls them by (a
+   nickname, a different first name, "Mr./Ms. X", the family name alone, common mispronunciations); anything else it may
+   need, in their own words, and which facts it may post when the teacher asks everyone; the class platform, language,
+   link and end time; what it may do by itself vs only tell them about (default: only tell, except answering roll call in
+   chat if they agree); where to notify them (desktop, the free ntfy phone app with a long random topic, or, for Mana
+   users, their Mana's iMessage: integrations/mana/README.md).
+3. **Write the config:** `caa setup --first-name ... --last-name ... --first-name-en ... --last-name-en ... --show native
+   (or latin, or --display-name "...") --called-by ... --student-id ... --may-share student_id --language ...
    --allow send_chat=auto --notify ntfy://<topic> --rules "<their rules in their words>"` (every field is a flag; `caa setup -h`).
-   `caa allow` lists the action names it accepts.
+   "none" answers `--student-id` and `--called-by`. The output's `identity_missing` lists anything not asked yet, with
+   the question to ask; ask it and run `caa setup` again until it is empty. `caa allow` lists the action names it accepts.
 4. **Key.** Ask for an OpenRouter key (or their own OpenAI-compatible base URL + key: `caa setup --base-url ...`). It is
    read from the environment variable `CLASS_ATTENDANCE_API_KEY`, which must be set for `caa doctor` and `caa join`
    (the background session inherits it): add `export CLASS_ATTENDANCE_API_KEY=...` to their shell profile, or pass it
    in the environment of each command. Never write it into the repo or the config.
 5. **Check:** `caa --json doctor --send-test --url "<class link>"` until `"ok": true`. Each failed check has a `fix`. It
-   checks the key with one cheap call, tests the models (the listener accepts audio, the decider calls tools), the
+   checks the identity (every name asked), the key with one cheap call (an endpoint it cannot reach, or a proxy problem,
+   fails with a network fix), tests the models (the listener accepts audio, the decider calls tools), the
    browser it will use, that the link answers and which adapter handles it, and sends one test notification (ask the
    user whether it arrived).
 6. **Platform.** `caa adapter list`. Skyroom, Adobe Connect and BigBlueButton are built in: the class link is all they need. They enter
-   as a guest under `--display-name` (that is the name the class will see). To see the room as the agent will, with
-   the user's OK (they appear in the participant list): `caa --json adapter test --url "<link>" --join` (shows
-   `me_as_shown` and the participants). Otherwise:
+   as a guest under the display name (that is the name the class will see), check what the room shows for the student's
+   own participant (by the platform's own "this is me" marker, never by name) and fix or report a difference. To see the
+   room as the agent will, with the user's OK (they appear in the participant list):
+   `caa --json adapter test --url "<link>" --join` (shows `me_as_shown`, `name_ok`, `namesakes` and the participants).
+   Without `--join` it never clicks and only shows the login page. Otherwise:
    - Start their browser for attaching, with a separate profile, and have them open the class once:
      Linux `google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.caa-browser"`,
      macOS `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir="$HOME/.caa-browser"`,

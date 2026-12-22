@@ -34,6 +34,8 @@ const users = [
   { id: 'w2', name: 'علی رضایی' }, { id: 'w3', name: 'نیما احمدی' }, { id: 'w4', name: 'مریم حسینی' },
   { id: 'w5', name: 'رضا کاظمی' }, { id: 'me', name: ME, me: true, guest: true },
 ];
+// localStorage fake.samename: another participant is shown under the student's own name (and writes in chat)
+if (localStorage.getItem('fake.samename')) users.splice(5, 0, { id: 'w6', name: ME });
 users.forEach(u => { u.hand = false; u.reaction = 'none'; u.away = false; });
 const me = users.find(u => u.me);
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -178,6 +180,7 @@ $('#lobby').hidden = false;
 setTimeout(() => {   // the moderator admits the guest
   $('#lobby').remove(); $('#app').hidden = false; $('#actionsBar').hidden = false; drawUsers();
   post('دکتر محمدی', 'سلام، چند دقیقه دیگر شروع می‌کنیم'); post('دکتر محمدی', 'لطفاً صدا را با «تنها شنونده» وصل کنید');
+  if (localStorage.getItem('fake.samename')) post(ME, 'سلام استاد');   // the namesake, not the student
   setTimeout(showAudioModal, 1000);
   setTimeout(speak, 2000); setInterval(speak, 35000);
   setTimeout(() => { post('علی رضایی', 'حاضر'); post('نیما احمدی', 'حاضر'); post('مریم حسینی', 'حاضر'); }, 14000);

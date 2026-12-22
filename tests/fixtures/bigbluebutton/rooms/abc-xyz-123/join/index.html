@@ -18,6 +18,8 @@
   </div>
 </div>
 <script>
+// localStorage fake.prefill: the page fills the name of an earlier visit
+if (localStorage.getItem('fake.prefill')) document.getElementById('joinFormName').value = localStorage.getItem('fake.prefill');
 document.getElementById('f').onsubmit = e => {
   e.preventDefault();
   const n = document.getElementById('joinFormName').value.trim();
