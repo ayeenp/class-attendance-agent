@@ -35,6 +35,7 @@ class LLM:
         self.cost = 0.0
         self.cost_by_role = collections.Counter()
         self.calls = collections.Counter()
+        self.last_decision = None
 
     def _spec(self, role):
         s = self.models[role]
@@ -176,7 +177,24 @@ class LLM:
             pass
         return True, 'accepted by %s' % self.base, None
 
+    @staticmethod
+    def _reasoning(m):
+        """Extract reasoning text from OpenRouter/OpenAI-compatible message fields."""
+        if not isinstance(m, dict):
+            return ''
+        r = m.get('reasoning') or m.get('reasoning_content')
+        if isinstance(r, str) and r.strip():
+            return r.strip()
+        details = m.get('reasoning_details')
+        if isinstance(details, list):
+            parts = [d.get('text') or d.get('summary') or '' for d in details if isinstance(d, dict)]
+            joined = ' '.join(p.strip() for p in parts if p and p.strip())
+            if joined:
+                return joined
+        return ''
+
     def decide(self, system, ctx, tools, raise_errors=False):
+        self.last_decision = None
         fn = [{'type': 'function', 'function': {'name': t['name'], 'description': t['description'],
                'parameters': {'type': 'object', 'properties': t['params'], 'required': t['required']}}} for t in tools]
         msgs = [{'role': 'system', 'content': system}, {'role': 'user', 'content': json.dumps(ctx, ensure_ascii=False)}]
@@ -194,6 +212,13 @@ class LLM:
                     except Exception:
                         calls.append((c['function']['name'], {}))
                 if calls:
+                    self.last_decision = {
+                        'role': role,
+                        'model': self._spec(role)[0],
+                        'reasoning': self._reasoning(m) or None,
+                        'content': (m.get('content') or '').strip() or None,
+                        'calls': [{'tool': n, 'args': a} for n, a in calls],
+                    }
                     return calls
                 self.note('%s returned no tool call, retrying' % role)
             except Exception as e:
@@ -205,4 +230,7 @@ class LLM:
                 elif self.transient(e):
                     time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
         self.log('decider failed after %d attempts (no tool call or errors); nothing was done for this wake' % len([r for r in roles if r]))
-        return [('no_action', {'reason': 'decider failed'})]
+        fail_calls = [('no_action', {'reason': 'decider failed'})]
+        self.last_decision = {'role': None, 'model': None, 'reasoning': None, 'content': None,
+                              'calls': [{'tool': 'no_action', 'args': {'reason': 'decider failed'}}]}
+        return fail_calls

@@ -180,6 +180,23 @@ def fmt_heard_clips(clips, texts, now):
     return '\n'.join(lines)
 
 
+def one_line(text, n=220):
+    t = re.sub(r'\s+', ' ', text or '').strip()
+    return t if len(t) <= n else t[:n - 1].rstrip() + '…'
+
+
+def why_line(heard, reason):
+    """One-line explanation for student notifications: what the teacher just said + the decider's reason."""
+    parts = []
+    h = TL.short(heard, 140) if heard else ''
+    r = one_line(reason, 200) if reason else ''
+    if h:
+        parts.append('teacher said "%s"' % h)
+    if r:
+        parts.append(r)
+    return 'Why: ' + ' | '.join(parts) if parts else ''
+
+
 class Agent:
     def __init__(self, cfg, session_id=None):
         self.cfg = cfg
@@ -700,8 +717,28 @@ class Agent:
         self.ev.emit('wake', 'WAKE %.2f (%s) | heard: %s' % (p, by, heard[-200:]), score=round(p, 2), by=by, heard=heard,
                      name_heard=bool(ctx['my_name_heard']), timeline=tl)
         calls = self.llm.decide(prompts.decider(self.cfg), ctx, self.tools())
-        self.ev.emit('decision', 'DECIDED %s' % calls, calls=[{'tool': n, 'args': a} for n, a in calls],
-                     reason=next((a.get('reason') for n, a in calls if n == 'no_action' and isinstance(a, dict)), None))
+        meta = getattr(self.llm, 'last_decision', None) or {}
+        reasoning = (meta.get('reasoning') or '').strip()
+        content = (meta.get('content') or '').strip()
+        no_act_reason = next((a.get('reason') for n, a in calls if n == 'no_action' and isinstance(a, dict)), None)
+        why_reason = one_line(reasoning or content or no_act_reason or '', 220)
+        ctx_summary = {
+            'time': ctx.get('time'),
+            'score': ctx.get('listener_score'),
+            'by': by,
+            'name_heard': bool(ctx.get('my_name_heard')),
+            'heard': heard[-300:],
+            'chat_last': ctx.get('chat_last', [])[-5:],
+            'on_screen': (ctx.get('on_screen') or '')[:160],
+            'already_done': ctx.get('already_done_by_me', [])[-4:],
+        }
+        self.ev.emit('decision', 'DECIDED %s%s' % (calls, (' | ' + why_reason[:120]) if why_reason else ''),
+                     calls=[{'tool': n, 'args': a} for n, a in calls],
+                     reason=no_act_reason,
+                     reasoning=reasoning[:2000] if reasoning else None,
+                     model=meta.get('model'),
+                     role=meta.get('role'),
+                     ctx=ctx_summary)
         cue['nothing'] = all(n == 'no_action' for n, _ in calls)
         cue_parts = []
         if heard:
@@ -711,7 +748,8 @@ class Agent:
         cue_summary = '; '.join(cue_parts)
         acted = False
         for name, args in calls:
-            acted = self.execute(name, args if isinstance(args, dict) else {}, me, chat, heard, S.get('on_screen') or '', cue=cue_summary) or acted
+            acted = self.execute(name, args if isinstance(args, dict) else {}, me, chat, heard, S.get('on_screen') or '',
+                                 cue=cue_summary, why=why_reason) or acted
         return acted
 
     @staticmethod
@@ -732,7 +770,8 @@ class Agent:
             return 'failed', t or 'no result'
         return 'done', t
 
-    def execute(self, name, args, me, chat, heard, on_screen='', cue=''):
+    def execute(self, name, args, me, chat, heard, on_screen='', cue='', why=''):
+        wl = why_line(heard, why)
         now = time.time()
         hms = time.strftime('%H:%M:%S', time.localtime(now))
         def record_done(action_text):
@@ -751,7 +790,8 @@ class Agent:
                                  text='skipped notify: already told the student at %s about what is still on screen' % time.strftime('%H:%M:%S', time.localtime(t0)))
                     return True
             self.told.append((time.time(), on_screen, g))
-            self.send('Class needs you', body, 'you'); record_done('told the student: ' + body[:70]); return True
+            full_body = body + ('\n' + wl if wl else '')
+            self.send('Class needs you', full_body, 'you'); record_done('told the student: ' + body[:70]); return True
         spec = next((a for a in self.adapter_actions if a['name'] == name), None)
         if not spec:
             self.ev.emit('error', where='decider', message='unknown action ' + name); return False
@@ -773,9 +813,10 @@ class Agent:
         if p == 'off':
             return False
         if p != 'auto':
-            body = 'I would %s. Heard: "%s"' % (desc, heard[-160:])
+            body = ('I would %s.' % desc) + ('\n' + wl if wl else '')
             record_done('suggested ' + desc)
-            self.ev.emit('suggestion', 'SUGGEST ' + desc, action=name, args=args, summary='suggested ' + desc, heard=heard)
+            self.ev.emit('suggestion', 'SUGGEST ' + desc, action=name, args=args, summary='suggested ' + desc, heard=heard,
+                         **({'why': wl} if wl else {}))
             self.send('Class: you may want to act', body, 'suggestion'); return True
         try:
             r = self.browser.act(name, args, {'me': me})
@@ -790,11 +831,12 @@ class Agent:
             self.n['actions_noop'] += 1; record_done('%s: %s' % (name, text)); summary = 'no-op: %s (%s)' % (desc, text)
         else:
             self.n['actions_failed'] += 1; record_done('tried %s, failed: %s' % (desc, text)); summary = 'failed: %s (%s)' % (desc, text)
-        self.ev.emit('action', 'ACT %s -> %s (%s)' % (desc, text, oc), action=name, args=args, result=r, outcome=oc, summary=summary, heard=heard)
+        self.ev.emit('action', 'ACT %s -> %s (%s)' % (desc, text, oc), action=name, args=args, result=r, outcome=oc, summary=summary, heard=heard,
+                     **({'why': wl} if wl else {}))
         if oc == 'done':
-            self.send('Class agent', 'I did: %s. Heard: "%s"' % (desc, heard[-160:]), 'action')
+            self.send('Class agent', ('I did: %s.' % desc) + ('\n' + wl if wl else ''), 'action')
         elif oc == 'failed':
-            self.send('Class agent', 'I tried to %s but it failed: %s. Heard: "%s"' % (desc, text, heard[-160:]), 'action')
+            self.send('Class agent', ('I tried to %s but it failed: %s.' % (desc, text)) + ('\n' + wl if wl else ''), 'action')
         return oc != 'failed'
 
     def finish(self):

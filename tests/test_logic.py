@@ -2,7 +2,7 @@
 handled without ever skipping the student's own name, one notification per thing on screen, end-time parsing, and
 join results a helper reports (refused entry, a room without audio).
 Run: python tests/test_logic.py"""
-import os, sys, tempfile, time
+import json, os, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from class_attendance_agent.agent import Agent, parse_until, ConfigError, grams, masked_profile, align_chat, fmt_chat_item, fmt_done_list, fmt_heard_clips
@@ -198,6 +198,46 @@ if shutil.which('ffmpeg'):
     check('format fallback logged as retry notes, no errors', len(errs_3) == 0 and any('ogg/opus' in n for n in notes_3), (errs_3, notes_3))
 else:
     print('SKIP ffmpeg format-fallback test (ffmpeg not installed)')
+
+# Fix 5: reasoning logged in decision events + one-line Why in action/notify notifications
+from class_attendance_agent.events import read as read_events
+ag5 = Agent(dict(cfg, log={'dir': tempfile.mkdtemp(prefix='caa-fix5-')}))
+sent5 = []
+ag5.send = lambda title, body, about: sent5.append((title, body, about)) or True
+ag5.adapter_actions = [{'name': 'send_chat', 'description': 'Type in chat.', 'params': {'text': {'type': 'string'}}, 'required': ['text']}]
+ag5.browser = ActBrowser()
+ag5.llm = LLM({'models': {'decider': 'deepseek/deepseek-v4.1-flash-1214'}}, lambda m: None)
+ag5.llm.chat = lambda role, msgs, **kw: {
+    'reasoning': 'Teacher asked present students to type 1 at 10:16; earlier 09:47 reply was a different call.',
+    'content': None,
+    'tool_calls': [{'function': {'name': 'send_chat', 'arguments': '{"text": "۱"}'}}],
+}
+ag5.llm.transcribe = lambda b64, lang: 'بچه‌هایی که حاضر هستن عدد یک بذارن'
+ag5.wins.append({'t': time.time() * 1000 - 4000, 'b64': '', 'level': 0.5})
+ag5.wake({'participants': 10, 'others_by_status': {}, 'my_status': [], 'chat_last': [], 'on_screen': '', 'already_done_by_me': []},
+         'participants 10; my status: none\n-1s: chat +3 [3× "۱"]', 'سارا کریمی', [], 0.95, 'audio')
+ev5 = read_events(ag5.ev.dir)
+dec5 = [e for e in ev5 if e['kind'] == 'decision']
+act5 = [e for e in ev5 if e['kind'] == 'action']
+check('decision event logs reasoning, model, role, calls and ctx summary',
+      dec5 and '10:16' in (dec5[0].get('reasoning') or '') and dec5[0].get('model') == 'deepseek/deepseek-v4.1-flash-1214'
+      and dec5[0].get('role') == 'decider' and isinstance(dec5[0].get('ctx'), dict) and 'عدد یک' in dec5[0]['ctx'].get('heard', ''), dec5)
+check('decision ctx summary omits private student_profile / student_id',
+      dec5 and '401106060' not in json.dumps(dec5[0]['ctx']) and 'student_profile' not in dec5[0]['ctx'], dec5)
+check('action notification includes one-line Why with teacher quote and decider reason',
+      sent5 and 'Why: ' in sent5[0][1] and 'عدد یک' in sent5[0][1] and '10:16' in sent5[0][1] and sent5[0][1].count('\n') == 1, sent5)
+check('action event carries why field', act5 and 'Why: ' in (act5[0].get('why') or ''), act5)
+# Also check reasoning_content extraction + notify_student Why line
+ag5.llm.chat = lambda role, msgs, **kw: {
+    'reasoning_content': 'Teacher called the student directly with a technical question.',
+    'tool_calls': [{'function': {'name': 'notify_student', 'arguments': '{"message": "استاد ازت سوال پرسید"}'}}],
+}
+ag5.llm.transcribe = lambda b64, lang: 'خانم کریمی مقاومت معادل چنده؟'
+ag5.wins.append({'t': time.time() * 1000 - 2000, 'b64': '', 'level': 0.5})
+ag5.wake({'participants': 10, 'others_by_status': {}, 'my_status': [], 'chat_last': [], 'on_screen': '', 'already_done_by_me': []},
+         'participants 10; my status: none', 'سارا کریمی', [], 0.99, 'audio')
+check('notify_student includes one-line Why with teacher quote and reasoning_content',
+      len(sent5) == 2 and 'Why: ' in sent5[1][1] and 'مقاومت معادل' in sent5[1][1] and 'technical question' in sent5[1][1], sent5)
 
 print('ALL PASS' if ok else 'SOME FAILED')
 sys.exit(0 if ok else 1)
