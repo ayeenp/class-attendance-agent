@@ -20,8 +20,12 @@ window.__caAdapter = {
         { name: 'My Name', status: [], self: true },                // 'thumbs up', 'away'... self: true on MY row only
         { name: 'My Name', status: [], self: false },               // a namesake: another person, same name
       ],
-      chat: [ { from: 'Sara K', text: 'present', mine: false } ],   // last ~15 public chat messages, oldest first;
-                                          // mine: true / false from the platform's own marker, null when it cannot tell
+      chat: [ { from: 'Sara K', text: 'present', mine: false, time: '13:38' } ],   // last ~15 public chat messages,
+                                          // oldest first; mine: true / false from the platform's own marker, null when it
+                                          // cannot tell; time: optional, the send time as the page shows it (below)
+      clock: '13:40:02',                  // optional, needed with `time`: the browser's time of day now
+      my_chat: [ { text: '40112345', time: '13:39' } ],   // optional: my own last messages from the whole chat,
+                                          // for when a busy chat has pushed them out of `chat`
       name_prompt: false,                 // optional: true while the room asks for my name (its name dialog is open)
       notes: '',                          // anything else on screen that may ask for a response, as short text:
                                           // an open poll, an attendance popup, a quiz banner. '' when nothing.
@@ -31,7 +35,7 @@ window.__caAdapter = {
     };
   },
 
-  // What the agent may do. Only things this platform really has. Each one is offered to the decider as a tool,
+  // What the agent may do. Only things this platform really has. Each one is offered to the deciding model,
   // filtered by the user's permissions. Keep descriptions short and literal.
   actions: {
     send_chat: {
@@ -56,6 +60,11 @@ window.__caAdapter = {
 ```
 
 Things that matter:
+- **Send times, if the page shows them.** Give each chat message the `time` exactly as shown (`13:38`, `1:38 PM`,
+  `۱۳:۳۸`; hidden elements are fine, read `textContent`) and give `clock` as `new Date().toTimeString().slice(0, 8)`.
+  Ages are worked out against that clock, so the browser's timezone does not have to match caa's. With them, chat sent
+  up to about 2-3 minutes before a join counts as still going on (a roll call caa walked in on). Without `time` or `clock`,
+  chat already on screen is only "before join", as before. Do not pass relative text such as "2 min ago".
 - **Identity: mark yourself, never match by name.** Someone else can be in the room under the student's name (the
   student on another device, a classmate). So set `self: true` on the student's own participant, and `me` to its shown
   name, from whatever the platform uses to mark the current user (Skyroom `row.user-row.my-user`, Adobe Connect
@@ -68,7 +77,7 @@ Things that matter:
   `caa adapter test` reports `me_found`, `me_by` (`marker` or `name`), `name_ok` and `namesakes`.
 - **Name prompts.** If the room can ask for the student's name after entering (Skyroom does), return `name_prompt: true`
   while it is open; the runner fills it with the display name through the platform's helper (`platforms.NAME_FIX`).
-- **Action names the decider knows well.** Any name works (each action is offered as a tool with its description), but
+- **Action names the model knows well.** Any name works (each action is listed to it with its description), but
   these are the conventions the built-in adapters and the permissions use:
 
   | action | params | does |

@@ -21,13 +21,13 @@ def check(name, cond, got=None):
     global ok
     ok &= bool(cond); print(('PASS ' if cond else 'FAIL ') + name + ('' if cond else '  got: %r' % (got,)))
 
-FA, EN = 'آوا مختاری', 'Ava Mokhtari'
-PROFILE = {'first_name': 'آوا', 'last_name': 'مختاری', 'first_name_en': 'Ava', 'last_name_en': 'Mokhtari',
-           'display_name': FA, 'student_id': '401105742', 'called_by': ['خانم مختاری', 'Ms. Mokhtari', 'آوا جان']}
+FA, EN = 'سارا کریمی', 'Sara Karimi'
+PROFILE = {'first_name': 'سارا', 'last_name': 'کریمی', 'first_name_en': 'Sara', 'last_name_en': 'Karimi',
+           'display_name': FA, 'student_id': '400000123', 'called_by': ['خانم کریمی', 'Ms. Karimi', 'سارا جان']}
 
 
 def caa(*argv, env=None):
-    e = dict(os.environ, HOME=HOME, **(env or {}))
+    e = dict(os.environ, HOME=HOME, PYTHONPATH=os.path.dirname(HERE), **(env or {}))
     e.pop('CLASS_ATTENDANCE_API_KEY', None) if not (env or {}).get('CLASS_ATTENDANCE_API_KEY') else None
     r = subprocess.run([sys.executable, '-m', 'class_attendance_agent', '--json', *argv], capture_output=True, text=True, env=e, cwd=HOME, timeout=120)
     try:
@@ -52,13 +52,13 @@ def setup_and_doctor():
     check('setup says to ask the student next', 'ask the student' in r.get('next', ''), r.get('next'))
     d = caa('-c', cfgp, 'doctor', '--offline')
     check('doctor fails identity while names are not asked', by(d, 'identity').get('ok') is False and '--first-name-en' in by(d, 'identity').get('fix', ''), by(d, 'identity'))
-    r = caa('-c', cfgp, 'setup', '--first-name', 'آوا', '--last-name', 'مختاری', '--first-name-en', 'Ava', '--last-name-en', 'Mokhtari',
-            '--show', 'latin', '--student-id', '401105742', '--called-by', 'خانم مختاری', '--called-by', 'Ms. Mokhtari')
+    r = caa('-c', cfgp, 'setup', '--first-name', 'سارا', '--last-name', 'کریمی', '--first-name-en', 'Sara', '--last-name-en', 'Karimi',
+            '--show', 'latin', '--student-id', '400000123', '--called-by', 'خانم کریمی', '--called-by', 'Ms. Karimi')
     check('setup --show latin builds the display name', r.get('profile', {}).get('display_name') == EN, r.get('profile'))
     check('nothing left to ask', r.get('identity_missing') == [], r.get('identity_missing'))
     d = caa('-c', cfgp, 'doctor', '--offline')
     idc = by(d, 'identity')
-    check('doctor identity ok, lists the typed name and the names it listens for', idc.get('ok') and EN in idc['detail'] and 'خانم مختاری' in idc['detail'], idc)
+    check('doctor identity ok, lists the typed name and the names it listens for', idc.get('ok') and EN in idc['detail'] and 'خانم کریمی' in idc['detail'], idc)
     r = caa('-c', cfgp, 'setup', '--called-by', 'none', '--display-name', FA)
     check('"none" answers called_by', r.get('profile', {}).get('called_by') == [] and r.get('identity_missing') == [], r.get('profile'))
     r = caa('-c', cfgp, 'setup', '--display-name', 'ab')
@@ -70,14 +70,16 @@ def names_and_prompts():
     cfg = {'profile': PROFILE, 'class': {}}
     n = identity.names(cfg)
     check('display name first', my_names(cfg)[0] == FA, my_names(cfg))
-    check('both full names, called_by and single names', all(x in n['all'] for x in (FA, EN, 'خانم مختاری', 'Ms. Mokhtari', 'آوا', 'Mokhtari')), n['all'])
+    check('both full names, called_by and single names', all(x in n['all'] for x in (FA, EN, 'خانم کریمی', 'Ms. Karimi', 'سارا', 'Karimi')), n['all'])
     check('only full names count as namesakes', n['full'] == [FA, EN], n['full'])
     check('older configs still work (name, name_variants)', identity.names({'profile': {'name': 'X Y', 'name_variants': ['Z']}})['all'] == ['X Y', 'Z'])
     check('older name_variants answers called_by', not [m for m in identity.missing({'name_variants': [], 'display_name': 'abc'}) if m['field'] == 'called_by'])
-    check('listener prompt names every name', all(x in prompts.listener(cfg, {}) for x in (FA, EN, 'خانم مختاری')))
-    check('decider prompt explains markers and namesakes', 'namesakes_in_room' in prompts.decider(cfg) and '"mine": true' in prompts.decider(cfg))
-    check('similar: same name, other letter forms', similar('آوا مختاري', FA) and similar('ava  mokhtari', EN))
-    check('similar: a different person is not', not similar('آوا محمدی', FA) and not similar('Ali', 'Alim'))
+    check('the gate gets every name', all(x in prompts.gate(cfg) for x in (FA, EN, 'خانم کریمی')))
+    d = prompts.actor(cfg, [])
+    check('the deciding model gets every name and is told about [me] and namesakes', all(x in d for x in (FA, EN, 'خانم کریمی', '[me]', 'namesake')))
+    check('a fact not in may_share never reaches the deciding model', '401999999' not in prompts.actor({'profile': {'name': 'X Y', 'student_id': '401999999', 'may_share': []}}, []))
+    check('similar: same name, other letter forms', similar('سارا كريمي', FA) and similar('sara  karimi', EN))
+    check('similar: a different person is not', not similar('سارا محمدی', FA) and not similar('Ali', 'Alim'))
 
 
 class FakeBrowser:
@@ -91,7 +93,9 @@ def agent(profile=PROFILE):
     d = tempfile.mkdtemp(prefix='caa-id-')
     a = Agent({'profile': profile, 'class': {'url': 'http://x/', 'language': 'Persian'}, 'permissions': {'default': 'tell'},
                'llm': {'models': {}}, 'notify': {'urls': []}, 'log': {'dir': d, 'transcript': 'off', 'summary': False}})
-    a.llm.listen = a.llm.room = lambda *x, **k: 0.0
+    a.llm.transcribe = lambda *x, **k: ''
+    a.llm.gate = lambda *x, **k: False
+    a.llm.act = lambda *x, **k: {'acts': []}
     a.browser = FakeBrowser(); a.reached_room = True
     told = []
     a.send = lambda title, body, about: told.append((title, body)) or True

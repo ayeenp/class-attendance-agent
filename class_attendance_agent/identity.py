@@ -1,14 +1,14 @@
 """Who the student is in class, asked once at setup (caa setup) and checked by caa doctor:
 
-  first_name, last_name          in the class's own script (e.g. Persian: آوا / مختاری)
-  first_name_en, last_name_en    in Latin letters (Ava / Mokhtari)
+  first_name, last_name          in the class's own script (e.g. Persian: سارا / کریمی)
+  first_name_en, last_name_en    in Latin letters (Sara / Karimi)
   display_name                   the ONE name the agent types when it enters, so the room shows it; the student's choice
                                  (usually one of the two full names above)
   student_id                     their student number ("" when there is none)
   called_by                      every other way the teacher may call them: a nickname, another first name, "Ms. X",
                                  the family name alone, common mispronunciations ([] when there is none)
 
-All of these feed the listener and the decider as "names the student may be called by". Only display_name is typed.
+All of these go to the deciding model as "names the student may be called by". Only display_name is typed.
 The agent never finds itself in the room by name: each platform marks the student's own participant (and, where it
 can, the student's own chat messages); names are only used to recognise when the student is called, and to warn when
 someone else in the room has the same or a similar name. Older configs (name, name_variants) keep working."""

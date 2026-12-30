@@ -74,19 +74,19 @@ function line(e){
  const g=GROUP[e.kind];if(!g||!on.has(g))return '';
  let b='';
  if(e.kind==='speech')b=bidi(e.text);
- else if(e.kind==='chat'){const d=dirOf(e.text);b=`<div dir="${d}">${e.history?'<span class="tag">history</span>':''}<bdi class="who ${e.mine?'mine':''}">${bidiHtml(e.from,dirOf(e.from))}</bdi>: <bdi>${bidiHtml(e.text,d)}</bdi></div>`}
+ else if(e.kind==='chat'){const d=dirOf(e.text);b=`<div dir="${d}">${e.history?`<span class="tag">history${e.sent?' · '+new Date(e.sent*1000).toTimeString().slice(0,5):''}</span>`:''}<bdi class="who ${e.mine?'mine':''}">${bidiHtml(e.from,dirOf(e.from))}</bdi>: <bdi>${bidiHtml(e.text,d)}</bdi></div>`}
  else if(e.kind==='status')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${e.change==='on'?'→':'✕'} ${esc(e.status)}</span>`;
  else if(e.kind==='presence')b=`<span class="sub"><bdi>${esc(e.name)}</bdi> ${esc(e.change)}</span>`;
  else if(e.kind==='screen')b=`<span class="tag">On screen</span>${bidi(e.text)}`;
  else if(e.kind==='join')b=`<span class="tag">${esc({opening:'Opening the class',joining:'Entering',queued:'Waiting for the teacher',needs_sign_in:'Needs your sign-in',in_room:'In the room',error:'Could not join'}[e.state]||e.state)}</span><span class="sub">${esc(e.platform||'')}${e.error?' · '+bidi(e.error):''}</span>`;
- else if(e.kind==='wake')b=`<span class="tag">Woke ${Math.round(e.score*100)}% · ${esc(e.by)}</span><div class="sub">${bidi(e.heard)}</div>`;
+ else if(e.kind==='wake')b=`<span class="tag">Looked · ${esc(e.by)}${e.score!=null?' · '+Math.round(e.score*100)+'%':''}</span><div class="sub">${bidi(e.heard)}</div>`;
  else if(e.kind==='skip')b=`<span class="tag">Not asked · ${e.reason==='cooldown'?'waiting after a wake':'same cue as '+esc(e.same_as)} · ${Math.round(e.score*100)}%</span>`;
  else if(e.kind==='decision'){const why=e.reason||e.reasoning||'';b=`<span class="tag">Decided</span>${(e.calls||[]).map(c=>esc(c.tool)+(c.tool==='no_action'?'':' '+bidi(JSON.stringify(c.args)))).join(', ')}${why?`<div class="sub">${bidi(why)}</div>`:''}`}
  else if(e.kind==='action'){const oc=e.outcome||'done';b=`<div class="box"><span class="tag">${{done:'Did',noop:'Nothing to do',failed:'Failed'}[oc]||oc}</span><b>${bidi(e.summary.replace(/^(did|no-op:|failed:) /,''))}</b> <span class="sub">${esc(typeof e.result==='string'?e.result:JSON.stringify(e.result))}</span></div>`}
  else if(e.kind==='suggestion')b=`<div class="box"><span class="tag">Asked you</span>${bidi(e.summary.replace(/^suggested /,'would '))}</div>`;
  else if(e.kind==='notify'){if(e.about&&e.about!=='you')b=`<span class="tag">Notified</span><span class="sub">${esc(e.title)}${e.delivered?'':' (not delivered)'}</span>`;else b=`<div class="box"><span class="tag">Told you${e.delivered===false?' (not delivered)':''}</span>${bidi(e.body)}</div>`}
  else if(e.kind==='session_start')b=`<span class="tag">Started</span>${bidi((e.class_||{}).name||(e.class_||{}).url||'')} as <bdi>${esc(e.me||'')}</bdi>`;
- else if(e.kind==='session_end')b=`<span class="tag">Ended${e.ended_by?' · '+esc(String(e.ended_by).replace('_',' ')):''}</span>${pl(e.checks,'check')} · ${pl(e.wakes,'wake')} · ${pl(e.actions,'action')} · $${(+e.cost_usd).toFixed(4)}`;
+ else if(e.kind==='session_end')b=`<span class="tag">Ended${e.ended_by?' · '+esc(String(e.ended_by).replace('_',' ')):''}</span>${pl(e.checks,'listen cycle')} · ${pl(e.wakes,'decision')} · ${pl(e.actions,'action')} · $${(+e.cost_usd).toFixed(4)}`;
  else if(e.kind==='error')b=`<span class="tag">Error</span>${esc(e.where)}: ${esc(e.message)}`;
  const cls=e.kind==='status'||e.kind==='presence'||e.kind==='screen'?'room':e.kind;
  return `<div class="ev ${cls}"><div class="t">${esc(e.time)}</div><div class="k"></div><div class="b">${b}</div></div>`}
@@ -96,13 +96,14 @@ function draw(){
  if(atBottom)scrollTo(0,document.body.scrollHeight);spark()}
 function spark(){const c=$('#spark'),dpr=devicePixelRatio||1,w=c.clientWidth,h=56;c.width=w*dpr;c.height=h*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,h);
  if(checks.length<2)return;const cs=getComputedStyle(document.documentElement),t0=checks[0].t,t1=checks.at(-1).t,X=t=>(t-t0)/Math.max(1,t1-t0)*w,Y=v=>h-4-v*(h-8);
- const thr=(evs.find(e=>e.kind==='session_start')||{}).threshold||.3;x.strokeStyle=cs.getPropertyValue('--line');x.setLineDash([3,3]);x.beginPath();x.moveTo(0,Y(thr));x.lineTo(w,Y(thr));x.stroke();x.setLineDash([]);
- for(const [k,col] of [['room','--mute'],['audio','--acc']]){x.strokeStyle=cs.getPropertyValue(col);x.lineWidth=1.25;x.beginPath();let f=1;for(const e of checks){const v=e[k];if(v==null)continue;f?x.moveTo(X(e.t),Y(v)):x.lineTo(X(e.t),Y(v));f=0}x.stroke()}
+ const loud=Math.max(.01,...checks.map(e=>e.level||0));
+ for(const [k,col,max] of [['level','--mute',loud],['room','--mute',1],['audio','--acc',1]]){x.strokeStyle=cs.getPropertyValue(col);x.lineWidth=1.25;x.beginPath();let f=1;for(const e of checks){const v=e[k];if(v==null)continue;f?x.moveTo(X(e.t),Y(v/max)):x.lineTo(X(e.t),Y(v/max));f=0}x.stroke()}
+ x.fillStyle=cs.getPropertyValue('--acc');for(const e of evs)if(e.kind==='wake'){x.beginPath();x.arc(X(e.t),h-4,2,0,7);x.fill()}
  x.fillStyle=cs.getPropertyValue('--act');for(const e of evs)if(e.kind==='action'){x.beginPath();x.arc(X(e.t),6,3,0,7);x.fill()}}
 function stats(){const last=checks.at(-1),end=evs.find(e=>e.kind==='session_end'),n=k=>evs.filter(e=>e.kind===k).length;
  const mins=start?((((end||last||{}).t||start)-start)/60).toFixed(0):0;
  const told=evs.filter(e=>e.kind==='suggestion'||(e.kind==='notify'&&(e.about||'you')==='you')).length;
- $('#stats').innerHTML=`<b>${mins}</b> min · <b>${checks.length}</b> checks · <b>${n('wake')}</b> wakes · <b>${n('action')}</b> actions · <b>${told}</b> told you · <b>$${(+((end||last||{}).cost_usd||0)).toFixed(4)}</b>`;
+ $('#stats').innerHTML=`<b>${mins}</b> min · <b>${checks.length}</b> listen cycles · <b>${n('wake')}</b> decisions · <b>${n('action')}</b> actions · <b>${told}</b> told you · <b>$${(+((end||last||{}).cost_usd||0)).toFixed(4)}</b>`;
  $('#live').innerHTML=end?'':'<span class="live">live</span>'}
 async function poll(){if(!sid)return;const r=await fetch(`/api/events?id=${encodeURIComponent(sid)}&after=${after}`).then(r=>r.json()).catch(()=>[]);
  if(r.length){for(const e of r){after=Math.max(after,e.seq);if(e.kind==='check')checks.push(e);else evs.push(e);if(e.kind==='session_start')start=e.t}draw();stats()}

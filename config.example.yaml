@@ -31,7 +31,7 @@ permissions:
   send_chat: auto
   set_hand: tell
 
-# Plain words, read by the decider every time.
+# Plain words, read by the deciding model every time.
 rules: |
   Answer roll call with the word the others use. Post my student ID only when the teacher asks everyone for it.
   If I'm asked a real question, write that my mic has a problem and notify me.
@@ -39,13 +39,11 @@ rules: |
 llm:
   base_url: https://openrouter.ai/api/v1   # any OpenAI-compatible endpoint
   api_key_env: CLASS_ATTENDANCE_API_KEY      # the key is read from this environment variable, never from this file
-  audio_format: webm                       # what the listener accepts: webm, or wav/mp3 (needs ffmpeg)
-  models:
-    listener: {model: xiaomi/mimo-v2.6-flash, extra: {reasoning: {effort: none}}}     # hears 8 s of audio every ~4 s
-    transcriber: {model: google/gemini-3.8-flash, extra: {reasoning: {effort: minimal}}}  # transcripts (wakes + live log)
-    room: {model: qwen/qwen3.7-flash, extra: {reasoning: {effort: none}}}            # reads chat/status changes (~$0.000008/call)
-    decider: {model: deepseek/deepseek-v4.1-flash-1214, extra: {reasoning: {effort: low}}}  # picks tools on wake
-    decider_fallback: {model: openai/gpt-6-luna, extra: {reasoning: {effort: low}}}
+  models:                                    # three jobs; actor_fallback decides when the first model fails
+    asr: {model: tinyasr, api: local, timeout: 10}               # writes down what is said, on this machine, free (caa asr install)
+    actor: {model: meta/muse-ember-1.1, extra: {reasoning: {effort: minimal}}, timeout: 7}   # reads the whole class log after every sentence and room event, and acts
+    actor_fallback: {model: deepseek/deepseek-v4.1-flash-1214, audio: false, extra: {reasoning: {effort: none}, provider: {order: [modelrun], allow_fallbacks: true, max_price: {prompt: 0.1, completion: 0.5}}}, timeout: 7}   # keep it cheap: it runs on every sentence while the first is down
+    summary: {model: deepseek/deepseek-v4.1-flash-1214, extra: {reasoning: {effort: none}}, timeout: 90}   # end-of-class summary
 
 # Apprise URLs (https://github.com/caronc/apprise/wiki). Desktop: dbus:// (Linux), macosx:// (macOS), windows://.
 # Phone: ntfy://my-secret-topic (free ntfy app), tgram://BOT_TOKEN/CHAT_ID. Empty = print only.
@@ -54,16 +52,14 @@ notify:
   report: true          # also send the end-of-class report
 
 agent:
-  threshold: 0.3        # wake the decider when the listener or room check is at least this sure
-  cooldown_s: 8          # after a wake; doubles while the same moment continues (up to max_cooldown_s)
-  max_cooldown_s: 60
-  calm_s: 20             # both checks under the threshold this long = the moment passed, cooldown back to cooldown_s
-  repeat_window_s: 180   # a cue like one already handled in this window (same words, nothing new in chat or statuses)...
-  repeat_similarity: 0.7 # ...is not asked again once the decider said no_action or was asked twice (event "skip")
-  min_audio_level: 0.002  # skip silent windows without calling a model
+  join_recent_s: 180     # chat sent this shortly before a join or rejoin still counts as going on (0: never)
+  min_audio_level: 0.002  # quieter than this is silence: nothing is sent to a model
+  stale_s: 6             # an answer that took longer than this, while the room moved on, is checked again before posting
+  decide_audio_s: 0      # seconds of sound the deciding model also hears (0: it reads the transcript only, about 3x faster)
+  gate: false            # true: a cheaper model (llm.models.gate) first says which sentences need a look; about half the cost, one more model
 
 log:
   dir: logs             # relative to this file; one folder per class: events.jsonl, run.log, report.md, report.json (docs/LOGS.md)
-  transcript: all       # all = a running transcript in the log (~8 cents/hour more), wakes = only when woken, off
-  summary: true         # end-of-class summary written by the decider model
+  transcript: all       # what of the transcript is written to the log: all, wakes (only with each decision), off
+  summary: true         # end-of-class summary
   report_language: English

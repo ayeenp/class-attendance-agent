@@ -1,18 +1,19 @@
 # Class Attendance Agent
 
-### About 30¢ of API per class.
+### About 5¢ of API per class.
 
-A 1.5-hour class costs about 30 cents in model calls (under 20 cents with the live transcript off). No subscription, no server: your own key, any OpenAI-compatible endpoint.
+A 1.5-hour class costs about 3¢ to 5¢ in model calls. No subscription, no server: your own key, any OpenAI-compatible endpoint.
 
 ![How it works](docs/architecture.gif)
 
-Keeps you present in an online class while you're away. Every ~4 s two cheap models run in parallel: an audio model listens
-to the last 8 seconds of class, and a text model reads the room's timeline (chat plus every participant's hands,
-reactions and other statuses over the last ~30 s). When something may need you (your name, roll call,
-"everyone type your student number", hands going up, a question to you), Gemini writes down the last ~12 s and a small
-decider model picks what to do: answer the way your classmates do, or notify you. It sees, with times, what was said,
-what was typed and what it already did, so it never answers the same request twice but does answer a new one later.
-Chat already on screen when it joins (or rejoins) is history, never counted as its own. You choose what it may do by itself.
+Keeps you present in an online class while you're away. Everything goes into one class log: what is said (written down
+on your own machine by [TinyASR](https://github.com/dkaraush/tinyasr), free, for the whole class), the chat, every
+participant's hands and statuses, what is on screen and what caa already did. After every sentence and every change in the
+room, **one cheap text model reads the log** and decides: do nothing, answer the way
+your classmates do, or notify you. It sees, with times, what was said, typed and already done, so it does not answer the
+same request twice but does answer a new one later. Chat already on screen when it joins (or rejoins) is history, never
+counted as its own; where the page shows send times, an attendance check sent in the last two minutes or so is still
+answered. You choose what it may do by itself.
 
 - **A CLI made for your own agent** (Claude Code, Codex, ...): `caa setup`, `caa doctor`, `caa join <link>`,
   `caa status`, `caa events`, `caa report`. JSON output, every error has a fix. See [AGENTS.md](AGENTS.md).
@@ -27,8 +28,10 @@ Chat already on screen when it joins (or rejoins) is history, never counted as i
   the same name is never mistaken for you; it warns you when that happens.
 - **Notifications** through Apprise (desktop, ntfy, Telegram, email, ...), or as an iMessage from your Mana
   ([integrations/mana](integrations/mana/README.md), optional), each with a one-line `Why:` quoting what the teacher
-  just said and the decider's reason.
-- **About 30¢ per 1.5-hour class** on any OpenAI-compatible endpoint (OpenRouter by default).
+  just said and the model's reason.
+- **Keeps going when a provider does not:** every model has a deadline, one retry and a named fallback; a late answer is
+  checked again before anything is posted; if it can no longer hear or decide, it tells you.
+- **About 5¢ per 1.5-hour class** on OpenRouter with the default models.
 - Logs of everything, a live timeline page and an end-of-class report. Never touches mic or camera.
 
 ## Quick start
@@ -39,6 +42,7 @@ export CLASS_ATTENDANCE_API_KEY=sk-or-...
 caa setup --first-name Alex --last-name Morgan --first-name-en Alex --last-name-en Morgan --show latin \
   --called-by "Mr. Morgan" --student-id 40112345 --language English \
   --allow send_chat=auto --notify ntfy://my-secret-topic
+caa asr install            # free speech-to-text on this machine; needs git and Rust (https://rustup.rs) once
 caa doctor --send-test --url https://vc.example.edu/ch/my-class
 caa join https://vc.example.edu/ch/my-class --until 14:30
 caa report
@@ -53,27 +57,24 @@ venv is active (`. .venv/bin/activate`).
 Or give [SETUP.md](SETUP.md) to your coding agent and ask it to set things up.
 
 ## Logs and report
-Every class gets a folder in `~/.class-attendance-agent/logs/` (next to your config) with a live event log (`events.jsonl`: what was said, chat, hands and other states, every wake, decision and action, running cost) and, at the end, `report.md`: what was taught, announcements, when you were needed, what the agent did, and the cost. `caa view` serves a timeline of it at http://127.0.0.1:8787 (live while the class runs). The format is in [docs/LOGS.md](docs/LOGS.md), so your own agent can read it too.
+Every class gets a folder in `~/.class-attendance-agent/logs/` (next to your config) with a live event log (`events.jsonl`: what was said, chat, hands and other states, every decision and action, running cost) and, at the end, `report.md`: what was taught, announcements, when you were needed, what the agent did, and the cost. `caa view` serves a timeline of it at http://127.0.0.1:8787 (live while the class runs). The format is in [docs/LOGS.md](docs/LOGS.md), so your own agent can read it too.
 
 ## Models and cost
-About **30¢ per 1.5-hour class** (measured: a real 47-minute class cost 10¢ on 0.3.0; the Gemini transcriber in 0.4.1
-adds about 5¢ to such a class). About half is the audio listener, which hears every ~4 s of a class where the teacher talks; most of
-the rest is the running transcript in the log (`transcript: wakes` in the config drops it, under 20¢ a class). The room
-check is about 1¢ a class and each wake (transcript + decider) is a fraction of a cent.
+Measured by replaying three recorded Persian classes (6, 27 and 50 minutes) through caa with the default models, scaled to 90 minutes:
+3¢ to 5¢, all of it for the one model that decides; it answers in about a second. No sound leaves your machine. 0.4 cost 33¢ to
+41¢ on the same recordings. Want it cheaper? `agent.gate: true` lets a cheaper model say first which
+sentences need a look: about half the cost, one more model that can be wrong.
 
-| Step | Default model | When |
-|---|---|---|
-| Listener: does this need the student? (0–1) | MiMo v2.6 Flash, audio | every ~4 s, skipped when silent |
-| Room check: timeline of chat and participants' hands, reactions, statuses (0–1) | Qwen 3.7 Flash | every ~4 s, in parallel with the listener |
-| Transcript of the last ~12 s (and live log) | Gemini 3.8 Flash (`effort: minimal`), audio | on wake (and every ~8 s when `transcript: all`) |
-| Decider with tools | DeepSeek v4.1 Flash (fallback GPT-6 Luna) | on wake |
+| Job | Default | Fallback | When |
+|---|---|---|---|
+| Speech to text | TinyASR on your machine (free) | the deciding model listens by itself | all speech |
+| Decide | Muse Ember 1.1 | DeepSeek v4.1 Flash | after every sentence, new chat, hands, polls, joining |
+| Summary at the end | DeepSeek v4.1 Flash | | once |
 
-Tested Dec 2026 on real Persian lectures and scripted roll calls: the listener caught 106 of 108 cues with 4 false
-wakes in 150; the room check (Qwen 3.7 Flash) got 39 of 39 room situations right; the decider chose correctly in 36 of 36
-cases (same as Claude Sonnet, at about 1/90 the cost). On 30 noisy Persian class clips the transcriber (Gemini 3.8
-Flash) had a median error of 2.5% against 22.6% for MiMo, and caught the student's name 10 of 10 times against 2 of 10.
-The decider handled all 30 runs of the trial's repeat cases (same request again: wait; new request later: answer) plus
-the 45 older ones.
+Without TinyASR the deciding model is sent the sound every few seconds instead (you are told). Change any of them under `llm.models` in
+your config.
+
+`ffmpeg` is used to cut the sound at pauses; the `imageio-ffmpeg` package brings one, so there is nothing to install.
 
 Use it within your course's rules.
 

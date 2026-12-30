@@ -14,6 +14,10 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -e .
 `caa` is on PATH only while that venv is active. In a new shell run `. <repo>/.venv/bin/activate` first, or call
 `<repo>/.venv/bin/caa` directly.
 
+**Speech-to-text.** `caa asr install` once: TinyASR, free, on this machine (needs git, a C compiler and Rust from https://rustup.rs;
+about a minute). It uses the class language from the config, or `--language Persian`. Without it the deciding model is sent
+the sound every few seconds and the student is told.
+
 **The key.** Ask the user for an OpenRouter key (or any OpenAI-compatible endpoint + key; other endpoint:
 `caa setup --base-url <url>`). It is read from the environment variable `CLASS_ATTENDANCE_API_KEY` (another name:
 `caa setup --api-key-env NAME`), never from a file in the repo. It must be in the environment of **every** `caa`
@@ -39,7 +43,7 @@ first and family name in the class's script (e.g. Persian) and in English letter
 (`--called-by`, repeatable: a nickname, a different first name, "Mr./Ms. X", the family name alone, common
 mispronunciations). "none" is a valid answer for the student number and `--called-by`. `caa setup` lists what is still
 missing (`identity_missing`, each with the question to ask) and `caa doctor` fails its `identity` check until every one
-was asked. All the names go to the listener and the decider as "names I may be called by"; **only the display name is
+was asked. All the names go to the models as "names I may be called by"; **only the display name is
 typed** (Skyroom, Adobe Connect, BigBlueButton guest entry), so it is what the class sees. It must be 3-29 characters.
 
 The agent never finds the student in the room by name: every built-in platform marks the student's own participant
@@ -58,7 +62,7 @@ Config lives in `~/.class-attendance-agent/config.yaml` (or `./config.yaml` in t
 
 `doctor` checks: the config, the key (one cheap call; a refused key fails here and the model checks are skipped; an endpoint
 that cannot be reached, a proxy, or a SOCKS proxy without SOCKS support fails as a network problem with a network fix,
-not as a model setting), the models (room, listener audio, transcriber audio when distinct, decider tools), the identity (above), the browser it will use, notifications (`--send-test` really sends one, ask
+not as a model setting), each model and its fallback (speech to text, the deciding model, the gate if it is on), ffmpeg, the identity (above), the browser it will use, notifications (`--send-test` really sends one, ask
 the user whether it arrived) and, with `--url <class link>` (or `class.url`), that the link answers (404 / 5xx fail) and
 which adapter handles it. Without a link the platform check is skipped, so pass `--url` once you have it.
 
@@ -109,19 +113,18 @@ caa --json report                                  # after class: taught, announ
 | `ok` | false only when `state` is `error`; then `error` and `fix` say why (exit code 1) |
 | `joined` | `{ok, state, platform, me, me_found, me_by, name_ok, namesakes, detail}`: `ok` = it got into the room; `me` = the name the room shows for the student's own participant; `me_by` = `marker` (the platform's own "this is me") or `name` (an adapter without markers); `name_ok` = it equals the display name; `namesakes` = others shown with the same or a similar name |
 | `platform`, `class` | adapter name; class name (from `--class-name`, the page title, or the link) |
-| `checks`, `wakes` | listen/look cycles (~every 4 s); times the decider was asked |
-| `skips`, `skips_by_reason` | a check reached the threshold but the decider was not asked: `cooldown` (right after a wake) or `already_handled` (same cue as one handled, nothing new; the student's own name is never skipped this way) |
+| `checks`, `wakes` | listen cycles (~every 4 s); times the deciding model was asked |
 | `actions`, `actions_noop`, `actions_failed` | adapter actions that did something; that had nothing to do ("already up", "already answered"); that failed ("not found", bad params) |
 | `suggestions`, `notifications` | would have done (permission `tell`); notifications actually delivered |
 | `rejoins` | times it dropped out of the room and entered again |
 | `cost_usd`, `errors`, `last_errors`, `ended_by`, `report` | running cost; error count and the last 3; why it ended (`until`, `user`, `tab_closed`, `no_adapter`, `join_timeout`, `error`); report.md path |
 
 ## Events
-`caa events` prints every event kind except `check` (the every-4-s cycle; add `--checks`, or name it in `--kinds`).
+`caa events` prints every event kind except `check` and `gate` (the frequent ones; add `--checks`, or name them in `--kinds`).
 `--kinds a,b` filters first, then `--limit N` keeps the last N of those. An unknown kind is an error that lists the
-valid ones: `session_start, join, speech, chat, status, presence, screen, check, wake, skip, decision, action,
-suggestion, notify, identity, note, error, session_end`. To tell "handled" from "missed": every high check is either a `wake`
-(followed by a `decision`) or a `skip` with its `reason`. Fields of each: [docs/LOGS.md](docs/LOGS.md).
+valid ones: `session_start, join, speech, chat, status, presence, screen, check, gate, wake, decision, action,
+suggestion, notify, identity, note, error, session_end`. To tell "handled" from "missed": a `wake` (followed by a
+`decision`) is a time the deciding model looked; with `agent.gate: true`, a `gate` with `check: false` is speech judged not worth a look. Fields of each: [docs/LOGS.md](docs/LOGS.md).
 `--follow` keeps printing until the session ends, then exits 0; while nothing happens it prints a
 `{"kind": "heartbeat", "state": ...}` line every `--heartbeat` seconds (default 30, 0 = off); `--timeout N` stops
 following after N seconds (last line `{"kind": "follow_end", "reason": "timeout"}`).
@@ -129,13 +132,18 @@ following after N seconds (last line `{"kind": "follow_end", "reason": "timeout"
 What the user sees:
 - Permission `auto`: an `action` event with `outcome` `done` / `noop` / `failed`; for `done` and `failed` a `notify`
   event with `about: "action"` follows (the phone message "I did ..." / "I tried ... but it failed", plus a one-line
-  `Why:` quoting what the teacher just said and the decider's reason).
+  `Why:` quoting what the teacher just said and the model's reason).
 - Permission `tell`: a `suggestion` event, then a `notify` event with `about: "suggestion"` ("I would ..." plus `Why:`).
-- The decider telling them something: `notify` with `about: "you"` (with the one-line `Why:`). End of class: `notify`
+- The model telling them something: `notify` with `about: "you"` (with the one-line `Why:`). End of class: `notify`
   with `about: "report"` (only for a class it really got into). The same thing still on screen (an open poll) is told once.
-- Every `decision` event in `events.jsonl` also stores the decider's `reasoning`, `model`, `role`, tool `calls`, and a
+- **When something breaks** the student gets a `notify` with `about: "you"`: speech-to-text failing, no model that
+  decides, the key refused or out of credit, no class sound for 90 s, a message the model wrote that was not posted. A
+  "Working again" notice follows when it recovers. Treat these as urgent: tell the student to look at the class.
+- Every `decision` event in `events.jsonl` also stores the model's `why`, `model`, `role`, `calls`, and a
   short privacy-safe `ctx` summary. Chat messages already on screen at join or rejoin are marked `history: true` and are
-  never treated as actions of this session.
+  never treated as actions of this session. Where the page shows send times, chat events carry `sent`, and an attendance
+  wave sent up to 2 minutes before a join (sometimes 3: times are to the minute; `agent.join_recent_s`) is still
+  answered. A reply that may not be attendance ("yes", an option) is only reported to the student.
 - Every `notify` has `delivered` (true/false), so you can confirm delivery from the log. Without a notification
   channel only `about: "you"` events are logged (with `delivered: false`).
 

@@ -30,6 +30,7 @@ window.__caAdapter = {
       return { name, status, self };
     });
     // chat: one div.chat-msg per message (my own: .my-chat-msg); older layouts only had text lines (sender, text, ...)
+    // `time` is the HH:MM Skyroom puts in each message (visually hidden, so textContent), in the browser's timezone
     let chat = [];
     const msgs = [...document.querySelectorAll('div.chat-msg')];
     let myId = null;
@@ -37,11 +38,12 @@ window.__caAdapter = {
       for (const m of msgs) {
         const t = m.querySelector('.text');
         let text = '';
+        const time = txt(m.querySelector('.message-time'));
         if (t) { const c = t.cloneNode(true); c.querySelectorAll('.message-time, .message-commands').forEach(x => x.remove()); text = txt(c); }
         const mine = m.classList.contains('my-chat-msg');
         const uid = m.getAttribute('data-userid') || m.getAttribute('data-userId') || null;
         if (mine && uid) myId = uid;
-        if (text) chat.push({ from: txt(m.querySelector('.username')), text, mine, uid });
+        if (text) chat.push({ from: txt(m.querySelector('.username')), text, mine, uid, time });
       }
     } else {
       const mb = document.querySelector('.message-box');
@@ -58,7 +60,10 @@ window.__caAdapter = {
     else if (shown('page_reload')) dropped = 'Skyroom asks to reload the page';
     else if (shown('btn_guest')) dropped = 'back on the login page';
     else if (!room.offsetParent) dropped = 'out of the room' + ((document.getElementById('error_message') || {}).innerText || '').trim().replace(/\s+/g, ' ').replace(/^(.)/, ': $1').slice(0, 160);
-    return { me, my_id: myId, participants, chat: chat.slice(-15), notes: '', name_prompt: !!dlg, dropped };
+    // my own last messages from the whole chat: a busy roll call pushes them out of the last 15
+    const my_chat = chat.filter(m => m.mine && m.time).slice(-3).map(m => ({ text: m.text, time: m.time }));
+    const clock = new Date().toTimeString().slice(0, 8);   // the browser's time of day, to read those times against
+    return { me, my_id: myId, participants, chat: chat.slice(-15), my_chat, clock, notes: '', name_prompt: !!dlg, dropped };
   },
   actions: {
     send_chat: {

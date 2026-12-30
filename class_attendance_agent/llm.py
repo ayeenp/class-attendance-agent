@@ -1,7 +1,37 @@
-"""Every AI call goes to one OpenAI-compatible endpoint (config "llm")."""
-import os, re, json, time, base64, subprocess, collections, requests
+"""Every AI call goes to one OpenAI-compatible endpoint (config "llm").
 
-NUM = re.compile(r'(?<![\d.])(0(?:\.\d+)?|1(?:\.0+)?|\.\d+)(?![\d.])')
+Three jobs, each with a named fallback: `asr` writes down what is said, `gate` reads the class log and says whether the
+moment needs a look, `actor` hears the last seconds and decides. Each call has a wall-clock deadline; a failed or
+unreadable answer is retried once on the same model and then goes to the fallback. A model that failed twice in a row
+is skipped for a while, so a slow provider does not slow every call."""
+import os, re, json, time, base64, collections, concurrent.futures as cf, requests
+from . import localasr
+
+DEFAULTS = {
+    'asr': {'model': 'tinyasr', 'api': 'local', 'timeout': 10},       # on this machine, free
+    'gate': {'model': 'deepseek/deepseek-v4.1-flash-1214', 'extra': {'reasoning': {'effort': 'none'},
+             'provider': {'order': ['modelrun'], 'allow_fallbacks': True, 'max_price': {'prompt': 0.1, 'completion': 0.5}}}, 'timeout': 4},
+    'gate_fallback': {'model': 'qwen/qwen3.7-flash', 'extra': {'reasoning': {'effort': 'none'}}, 'timeout': 6, 'log_chars': 8000},
+    'actor': {'model': 'meta/muse-ember-1.1', 'extra': {'reasoning': {'effort': 'minimal'}}, 'timeout': 7},
+    'actor_fallback': {'model': 'deepseek/deepseek-v4.1-flash-1214', 'audio': False, 'extra': {'reasoning': {'effort': 'none'},
+                       'provider': {'order': ['modelrun'], 'allow_fallbacks': True, 'max_price': {'prompt': 0.1, 'completion': 0.5}}}, 'timeout': 7},
+    'summary': {'model': 'deepseek/deepseek-v4.1-flash-1214', 'extra': {'reasoning': {'effort': 'none'}}, 'timeout': 90},
+}
+ROLES = ('asr', 'gate', 'actor')
+BENCH_S = 90          # a model that failed twice in a row is tried after its fallback for this long
+LANGUAGES = {'persian': 'fa', 'farsi': 'fa', 'english': 'en', 'arabic': 'ar', 'turkish': 'tr', 'french': 'fr', 'german': 'de'}
+
+
+class Failed(Exception):
+    """No model of the role gave a usable answer."""
+
+    def __init__(self, role, why, account=False):
+        Exception.__init__(self, '%s: %s' % (role, why))
+        self.role, self.why, self.account = role, why, account      # account: the key was refused or has no credit
+
+
+class Malformed(RuntimeError):
+    pass
 
 
 def net_problem(e):
@@ -24,30 +54,86 @@ def net_problem(e):
     return None
 
 
+def trim(log, limit):
+    """The newest `limit` characters of the class log, whole lines, after what the agent itself did before that."""
+    if not limit or len(log) <= limit:
+        return log
+    cut = log.find('\n', len(log) - limit)
+    old, new = log[:cut], log[cut + 1:]
+    mine = [line for line in old.split('\n') if ' ME ' in line[:16]][-20:]
+    return '\n'.join(['(earlier lines left out)'] + mine + [new])
+
+
+def parse_gate(text):
+    m = re.search(r'"?check"?\s*[:=]\s*"?(true|false)', text or '', re.I) or re.fullmatch(r'\s*"?(true|false)"?[.\s]*', text or '', re.I)
+    if not m:
+        raise Malformed('no true or false in %r' % (text or '')[:80])
+    return m.group(1).lower() == 'true'
+
+
+def parse_act(text):
+    """The first JSON object in the answer that has `acts` (a list) or `wait`."""
+    s, dec, i = text or '', json.JSONDecoder(), 0
+    while True:
+        i = s.find('{', i)
+        if i < 0:
+            raise Malformed('no decision object in %r' % s[:120])
+        try:
+            d, _ = dec.raw_decode(s, i)
+        except ValueError:
+            i += 1
+            continue
+        if isinstance(d, dict) and (isinstance(d.get('acts'), list) or d.get('wait')):
+            d['acts'] = [a for a in d.get('acts') or [] if isinstance(a, dict)]
+            return d
+        i += 1
+
+
 class LLM:
     def __init__(self, cfg, log, note=None):
         self.base = cfg.get('base_url', 'https://openrouter.ai/api/v1').rstrip('/')
         self.key = os.environ.get(cfg.get('api_key_env', 'CLASS_ATTENDANCE_API_KEY'), '')
-        self.models = cfg.get('models', {})
-        self.audio_format = cfg.get('audio_format', 'webm')
+        self.models = cfg.get('models') or {}
         self.log = log                          # a failure the user should see (an `error` event)
         self.note = note or (lambda m: None)    # a retried blip (a `note` event)
         self.cost = 0.0
         self.cost_by_role = collections.Counter()
         self.calls = collections.Counter()
-        self.last_decision = None
+        self.streak = collections.Counter()     # failures in a row of each model slot
+        self.bench = {}                         # slot -> until when it goes after its fallback
+        self.io = cf.ThreadPoolExecutor(12)
 
-    def _spec(self, role):
-        s = self.models[role]
-        return (s, {}) if isinstance(s, str) else (s['model'], s.get('extra') or {})
+    @property
+    def openrouter(self):
+        return 'openrouter.ai' in self.base
 
-    def chat(self, role, messages, timeout=15, model=None, _role=None, **kw):
-        m, extra = self._spec(role)
-        body = {'model': model or m, 'temperature': 0, 'messages': messages}
-        body.update(extra); body.update(kw)   # call-site settings win over config extras
-        if 'openrouter.ai' in self.base:
-            body.setdefault('usage', {'include': True})
-        r = requests.post(self.base + '/chat/completions', headers={'Authorization': 'Bearer ' + self.key}, json=body, timeout=timeout)
+    def spec(self, slot):
+        """The settings of one model slot: the config over the defaults. A string is just the model id. A config that
+        names another model does not inherit the default's provider-specific extras."""
+        d = dict(DEFAULTS.get(slot) or {})
+        s = self.models.get(slot)
+        if isinstance(s, str):
+            s = {'model': s}
+        if s:
+            if s.get('model') and s['model'] != d.get('model'):
+                d.pop('extra', None)
+                d.pop('api', None)
+                d.pop('audio', None)
+            d.update(s)
+        d.setdefault('extra', {})
+        d.setdefault('timeout', 10)
+        if not self.openrouter:
+            d['extra'] = {k: v for k, v in d['extra'].items() if k != 'provider'}
+        return d
+
+    # ---- transport ----
+    def _post(self, path, timeout, **kw):
+        """POST with a wall-clock deadline: a provider that trickles its answer cannot hold the agent."""
+        fut = self.io.submit(requests.post, self.base + path, headers={'Authorization': 'Bearer ' + self.key}, timeout=timeout, **kw)
+        try:
+            r = fut.result(timeout=timeout)
+        except cf.TimeoutError:
+            raise requests.Timeout('no answer within %s s' % timeout)
         if not r.ok:
             e = RuntimeError('%s %s' % (r.status_code, r.text[:200]))
             e.status = r.status_code
@@ -56,109 +142,136 @@ class LLM:
             except ValueError:
                 e.retry_after = 0
             raise e
-        j = r.json()
-        c = float((j.get('usage') or {}).get('cost') or 0)
-        self.cost += c; self.cost_by_role[_role or role] += c
-        self.calls[_role or role] += 1
-        return j['choices'][0]['message']
-
-    def _audio(self, b64, fmt=None):
-        fmt = fmt or self.audio_format
-        if fmt == 'webm':
-            return {'data': b64, 'format': 'webm'}
-        cmd = ['ffmpeg', '-loglevel', 'error', '-i', 'pipe:0', '-ac', '1', '-ar', '16000']
-        if fmt == 'ogg':
-            cmd += ['-c:a', 'libopus', '-b:a', '24k', '-f', 'ogg', 'pipe:1']
-        else:
-            cmd += ['-f', fmt, 'pipe:1']
         try:
-            r = subprocess.run(cmd, input=base64.b64decode(b64), capture_output=True, timeout=20)
-        except FileNotFoundError:
-            raise RuntimeError('ffmpeg not found (needed to convert audio to %s)' % fmt)
-        if r.returncode != 0 or not r.stdout:
-            err = (r.stderr or b'').decode('utf-8', 'replace').strip()[:160]
-            raise RuntimeError('ffmpeg -> %s failed: %s' % (fmt, err or ('exit %d' % r.returncode)))
-        return {'data': base64.b64encode(r.stdout).decode(), 'format': fmt}
+            return r.json()
+        except ValueError:
+            raise Malformed('the answer is not JSON: %r' % r.text[:120])
 
-    @staticmethod
-    def transient(e):
-        """Worth one retry: rate limit (429), a 5xx, a timeout or a dropped connection."""
-        st = getattr(e, 'status', None)
-        return st == 429 or (st or 0) >= 500 or isinstance(e, (requests.Timeout, requests.ConnectionError))
+    def _count(self, role, j):
+        c = float((j.get('usage') or {}).get('cost') or 0)
+        self.cost += c
+        self.cost_by_role[role] += c
+        self.calls[role] += 1
 
-    @staticmethod
-    def format_refused(e):
-        """True when the endpoint refused the audio format (e.g. 400 'only mp3/flac/m4a/wav/ogg')."""
-        if getattr(e, 'status', None) != 400:
-            return False
-        s = str(e).lower()
-        return 'audio' in s and any(w in s for w in ('format', 'codec', 'mime', 'unsupported', 'invalid', 'only mp3', 'webm', 'ogg'))
+    def chat(self, slot, messages, timeout=None, _role=None, **kw):
+        """One chat completion on one slot, no retry. Returns the message."""
+        s = self.spec(slot)
+        body = {'model': s['model'], 'temperature': 0, 'messages': messages}
+        body.update(s['extra'])
+        body.update(kw)
+        if self.openrouter:
+            body.setdefault('usage', {'include': True})
+        j = self._post('/chat/completions', timeout or s['timeout'], json=body)
+        self._count(_role or slot.split('_')[0], j)
+        try:
+            return j['choices'][0]['message']
+        except (KeyError, IndexError, TypeError):
+            raise Malformed('no message in the answer: %r' % json.dumps(j)[:160])
 
-    def _prob(self, role, messages, timeout=8, on_format_refused=None):
-        """One 0-1 number. Retries once (converting refused audio to ogg/opus when on_format_refused is given, or
-        after a short pause on a rate limit or timeout); logs an error only when the retry fails too."""
-        last = None
-        for attempt in (1, 2):
+    def _attempts(self, role):
+        first, second = role, role + '_fallback'
+        if not self.models.get(second) and (second in self.models or second not in DEFAULTS):     # none set, or `false`
+            return [first, first]
+        if self.bench.get(first, 0) > time.time():
+            return [second, second, first]
+        return [first, first, second]
+
+    def _run(self, role, do):
+        """`do(slot)` on the role's models until one gives a usable answer. Returns (answer, slot)."""
+        last, skip = 'no model', set()
+        for slot in self._attempts(role):
+            if slot in skip:
+                continue
             try:
-                x = NUM.search(self.chat(role, messages, timeout=timeout, max_tokens=8).get('content') or '')
-                if x:
-                    return float(x.group(1))
-                last = 'no number in the answer'
+                out = do(slot)
+                self.streak[slot] = 0
+                return out, slot
             except Exception as e:
                 last = e
-                if attempt == 1:
-                    if on_format_refused and self.format_refused(e):
-                        self.note('%s refused %s audio, retrying as ogg/opus' % (role, self.audio_format))
-                        try:
-                            messages = on_format_refused()
-                            continue
-                        except Exception as ce:
-                            last = ce
-                            break
-                    self.note('%s error %r, retrying' % (role, e))
-                if attempt == 1 and self.transient(e):
-                    time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
-        self.log('%s error %r (after a retry)' % (role, last))
-        return 0.0
+                status = getattr(e, 'status', None)
+                if status in (401, 402, 403):
+                    self.log('%s: the model key was refused or has no credit (%s)' % (role, str(e)[:160]))
+                    raise Failed(role, str(e)[:200], account=True)
+                if self.spec(slot).get('api') == 'local':
+                    skip.add(slot)      # this machine is too busy, or it is not installed: the same call would wait again
+                self.streak[slot] += 1
+                if self.streak[slot] >= 2:
+                    self.bench[slot] = time.time() + BENCH_S
+                self.note('%s: %s failed (%s: %s)' % (role, self.spec(slot)['model'], type(e).__name__, str(e)[:160]))
+                if isinstance(e, localasr.Unavailable) or (status and 400 <= status < 500 and status not in (408, 429)):
+                    skip.add(slot)      # a bad model or request: asking again changes nothing
+                elif status == 429 or (status or 0) >= 500:
+                    time.sleep(min(1.5, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
+        self.log('%s failed on every model: %s' % (role, str(last)[:200]))
+        raise Failed(role, str(last)[:200])
 
-    def listen(self, prompt, b64):
-        make = lambda fmt=None: [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}, {'type': 'input_audio', 'input_audio': self._audio(b64, fmt)}]}]
-        fallback = (lambda: make('ogg')) if self.audio_format != 'ogg' else None
-        return self._prob('listener', make(), on_format_refused=fallback)
-
-    def room(self, prompt):
-        return self._prob('room', [{'role': 'user', 'content': prompt}])
-
-    def transcribe(self, b64, language):
-        prompt = 'Transcribe this %s classroom audio exactly, in its own script. Output only the transcript.' % language
-        make = lambda fmt=None: [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}, {'type': 'input_audio', 'input_audio': self._audio(b64, fmt)}]}]
-        msgs = make()
-        for attempt in (1, 2):
-            try:
-                m = self.chat('transcriber', msgs, timeout=25, max_tokens=500)
+    # ---- the three jobs ----
+    def transcribe(self, b64, fmt, language='', hint='', pcm=None, lead=0.0):
+        """What is said in the clip ('' for no words). `pcm` is the same sound for a local model, with `lead` seconds before
+        it. Raises Failed."""
+        def do(slot):
+            s = self.spec(slot)
+            if s.get('api') == 'local':
+                if pcm is None:
+                    raise localasr.Unavailable('no decoded sound (ffmpeg is missing)')
+                text = self.io.submit(localasr.transcribe, pcm, LANGUAGES.get(str(language).strip().lower()), lead).result(timeout=s['timeout'])
+                self.calls['asr_local'] += 1
+                return text
+            if s.get('api') == 'chat':
+                prompt = 'Transcribe this %s classroom audio exactly, in its own script. Output only the transcript, or nothing when there are no words.' % language
+                m = self.chat(slot, [{'role': 'user', 'content': [{'type': 'text', 'text': prompt},
+                                     {'type': 'input_audio', 'input_audio': {'data': b64, 'format': fmt}}]}], max_tokens=500)
                 return (m.get('content') or '').strip()
-            except Exception as e:
-                if attempt == 1 and self.format_refused(e) and self.audio_format != 'ogg':
-                    self.note('transcriber refused %s audio, retrying as ogg/opus' % self.audio_format)
-                    try:
-                        msgs = make('ogg')
-                        continue
-                    except Exception as ce:
-                        self.log('transcriber error %r' % ce)
-                        return ''
-                if attempt == 1 and self.transient(e):
-                    self.note('transcriber error %r, retrying' % e)
-                    time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
-                    continue
-                self.log('transcriber error %r' % e)
-                return ''
-        return ''
+            code = LANGUAGES.get(str(language).strip().lower())
+            fields = dict({'model': s['model'], 'response_format': 'json'}, **({'language': code} if code else {}),
+                          **({'prompt': hint} if hint else {}), **s['extra'])
+            try:
+                if self.openrouter:
+                    j = self._post('/audio/transcriptions', s['timeout'], json=dict(fields, input_audio={'data': b64, 'format': fmt}))
+                else:       # the OpenAI form of the same call
+                    j = self._post('/audio/transcriptions', s['timeout'], data=fields,
+                                   files={'file': ('clip.' + fmt, base64.b64decode(b64), 'audio/' + fmt)})
+            except RuntimeError as e:
+                if getattr(e, 'status', None) == 400 and 'NO_WORDS' in str(e):
+                    return ''
+                raise
+            if not isinstance(j.get('text'), str):
+                raise Malformed('no text in the answer: %r' % json.dumps(j)[:160])
+            self._count('asr', j)
+            return j['text'].strip()
+        return self._run('asr', do)[0]
+
+    def gate(self, system, log, newest):
+        """Should the deciding model look now? Raises Failed."""
+        def do(slot):
+            m = self.chat(slot, [{'role': 'system', 'content': system}, {'role': 'user', 'content': [
+                {'type': 'text', 'text': 'CLASS LOG:\n' + trim(log, self.spec(slot).get('log_chars'))}, {'type': 'text', 'text': newest}]}], max_tokens=40)
+            return parse_gate(m.get('content') or '')
+        return self._run('gate', do)[0]
+
+    def act(self, system, log, audio, now):
+        """The decision: {'acts': [...], 'why', 'tx', 'wait'?, 'model', 'slot', 'reasoning'}. audio = (base64, format)
+        or None. Raises Failed."""
+        content = []
+        if audio:
+            content.append({'type': 'input_audio', 'input_audio': {'data': audio[0], 'format': audio[1]}})
+        content.append({'type': 'text', 'text': now + ('' if audio else '\n(no sound attached: go by the "heard" lines, an automatic transcript that can have errors)')})
+
+        def do(slot):
+            seen = [{'type': 'text', 'text': 'CLASS LOG:\n' + trim(log, self.spec(slot).get('log_chars'))}] + [
+                c for c in content if c['type'] != 'input_audio' or self.spec(slot).get('audio') is not False]      # audio: false = text only
+            m = self.chat(slot, [{'role': 'system', 'content': system}, {'role': 'user', 'content': seen}], max_tokens=1200)
+            d = parse_act(m.get('content') or '')
+            r = m.get('reasoning') or m.get('reasoning_content')
+            d.update(model=self.spec(slot)['model'], slot=slot, reasoning=r.strip() if isinstance(r, str) and r.strip() else None)
+            return d
+        return self._run('actor', do)[0]
 
     def check_key(self, timeout=15):
         """One cheap call that only checks the key. Returns (ok, detail, network_fix). OpenRouter: GET /key; others:
         GET /models. ok None = reached but the key could not be verified there; network_fix is set when the endpoint
         could not be reached at all (then ok is None and the key is unchecked, which is not a pass)."""
-        url = self.base + ('/key' if 'openrouter.ai' in self.base else '/models')
+        url = self.base + ('/key' if self.openrouter else '/models')
         try:
             r = requests.get(url, headers={'Authorization': 'Bearer ' + self.key}, timeout=timeout)
         except Exception as e:
@@ -176,61 +289,3 @@ class LLM:
         except Exception:
             pass
         return True, 'accepted by %s' % self.base, None
-
-    @staticmethod
-    def _reasoning(m):
-        """Extract reasoning text from OpenRouter/OpenAI-compatible message fields."""
-        if not isinstance(m, dict):
-            return ''
-        r = m.get('reasoning') or m.get('reasoning_content')
-        if isinstance(r, str) and r.strip():
-            return r.strip()
-        details = m.get('reasoning_details')
-        if isinstance(details, list):
-            parts = [d.get('text') or d.get('summary') or '' for d in details if isinstance(d, dict)]
-            joined = ' '.join(p.strip() for p in parts if p and p.strip())
-            if joined:
-                return joined
-        return ''
-
-    def decide(self, system, ctx, tools, raise_errors=False):
-        self.last_decision = None
-        fn = [{'type': 'function', 'function': {'name': t['name'], 'description': t['description'],
-               'parameters': {'type': 'object', 'properties': t['params'], 'required': t['required']}}} for t in tools]
-        msgs = [{'role': 'system', 'content': system}, {'role': 'user', 'content': json.dumps(ctx, ensure_ascii=False)}]
-        # the decider twice (a missing tool call or a rate limit is often a one-off), then the fallback model
-        roles = ['decider', 'decider'] + (['decider_fallback'] if 'decider_fallback' in self.models else [])
-        for i, role in enumerate(roles):
-            if role is None:
-                continue
-            try:
-                m = self.chat(role, msgs, timeout=20, max_tokens=600, tools=fn, tool_choice='required')
-                calls = []
-                for c in m.get('tool_calls') or []:
-                    try:
-                        calls.append((c['function']['name'], json.loads(c['function']['arguments'] or '{}')))
-                    except Exception:
-                        calls.append((c['function']['name'], {}))
-                if calls:
-                    self.last_decision = {
-                        'role': role,
-                        'model': self._spec(role)[0],
-                        'reasoning': self._reasoning(m) or None,
-                        'content': (m.get('content') or '').strip() or None,
-                        'calls': [{'tool': n, 'args': a} for n, a in calls],
-                    }
-                    return calls
-                self.note('%s returned no tool call, retrying' % role)
-            except Exception as e:
-                if raise_errors:
-                    raise
-                self.note('%s error %r, retrying' % (role, e))
-                if i == 0 and not self.transient(e):
-                    roles[1] = None   # a hard error (bad model, 400): go straight to the fallback
-                elif self.transient(e):
-                    time.sleep(min(2.0, max(0.5, getattr(e, 'retry_after', 0) or 0.5)))
-        self.log('decider failed after %d attempts (no tool call or errors); nothing was done for this wake' % len([r for r in roles if r]))
-        fail_calls = [('no_action', {'reason': 'decider failed'})]
-        self.last_decision = {'role': None, 'model': None, 'reasoning': None, 'content': None,
-                              'calls': [{'tool': 'no_action', 'args': {'reason': 'decider failed'}}]}
-        return fail_calls
