@@ -1,12 +1,30 @@
-"""Main loop: listen and look at the room every ~4 s with cheap models; when something may need the student, wake the
-decider, which acts through the adapter's actions within the student's permissions. Everything goes to the event log."""
+"""Main loop. Everything that happens in the room goes into one class log: what is said (speech-to-text, once), the chat,
+hands, statuses, what is on screen and what the agent did. A cheap model reads the log after new speech and says whether
+the moment needs a look; chat, hand and screen changes need none. Then the deciding model hears the last seconds of sound,
+reads the whole log and picks actions, which run through the adapter within the student's permissions. Model calls run in
+the background, so a slow one never stops the agent from looking at the room. Everything goes to the event log."""
 import re, time, json, datetime, traceback, urllib.parse, collections, concurrent.futures as cf
 from . import prompts, timeline as TL, report, identity
+from .chattime import sent_times, DIGITS
 from .platforms import same_name
 from .browser import Browser
 from .llm import LLM
+from .hearing import Hearing
+from .classlog import ClassLog, clock
 from .notify import Notifier
 from .events import EventLog
+
+# statuses that are a role or a connection state, not something a participant does
+ROLE_STATUSES = {'host', 'moderator', 'presenter', 'guest', 'disconnected'}
+MERGE_S = {'chat': 0.45, 'status': 0.45, 'screen': 0.45}     # a burst of these is looked at once
+WHY_CALLED = {'chat': 'new chat lines', 'status': 'a hand or status changed', 'screen': 'what is on screen changed',
+              'speech': 'the latest speech may need a response', 'name': "the student's name may have been said",
+              'joined': 'you just joined', 'continue': 'the request was cut off last time',
+              'recheck': 'a late answer is being checked again', 'retry': 'the last attempt failed',
+              'degraded': 'speech-to-text is not working: rely on the sound'}
+SENTENCE_END = ('.', '؟', '?', '!', '。')
+GATE_WAIT_S = 4.5   # an unfinished sentence waits at most this long for its next piece
+MAX_POST = 200      # characters; a longer "answer" is a model gone wrong
 
 BUILTIN = [
     {'name': 'notify_student', 'description': 'Tell the student on their phone/desktop. Use when they must know or act themselves (asked a question by name, a quiz, something you cannot or may not do).',
@@ -58,7 +76,7 @@ def bare(name):
 
 
 def mask(v):
-    """'40112345' -> '******45': facts stay out of the logs (they are still given to the decider)."""
+    """'40112345' -> '******45': facts stay out of the logs (they are still given to the deciding model)."""
     v = str(v)
     return '*' * max(0, len(v) - 2) + v[-2:] if len(v) > 3 else '***'
 
@@ -121,33 +139,80 @@ def similar(a, b):
 def align_chat(old_tuples, old_meta, cur_tuples, now, is_baseline=False):
     """Align the current visible chat slice against the previous tick so existing messages keep their
     timestamps and history flags. On a (re)join baseline tick, any message already on screen that was
-    not already seen live in this session is marked history=True (t=None)."""
+    not already seen live in this session is marked history=True (t=None). A tuple is (from, text, mine)
+    plus, when the platform shows it, the send time (Unix seconds), kept as `sent`; alignment ignores it."""
+    old, cur = [x[:3] for x in old_tuples], [x[:3] for x in cur_tuples]
+
+    def entry(i, history, t):
+        f, tx, m, *rest = cur_tuples[i]
+        e = {'from': f, 'text': tx, 'mine': bool(m), 't': t, 'history': history}
+        if rest and rest[0] is not None:
+            e['sent'] = rest[0]
+        return e
+
     overlap = 0
-    for k in range(min(len(old_tuples), len(cur_tuples)), 0, -1):
-        if old_tuples[-k:] == cur_tuples[:k]:
+    for k in range(min(len(old), len(cur)), 0, -1):
+        if old[-k:] == cur[:k]:
             overlap = k
             break
     meta = list(old_meta[-overlap:]) if overlap else []
     added = []
-    for f, tx, m in cur_tuples[overlap:]:
-        entry = {'from': f, 'text': tx, 'mine': bool(m),
-                 't': None if is_baseline else now, 'history': bool(is_baseline)}
-        meta.append(entry)
-        added.append(entry)
+    kept = {} if overlap else TL.realign(old, cur)
+    if kept:   # a line was edited or deleted: the others keep what is known about them, and only later lines are new
+        gone = [i for i in range(len(old)) if i not in set(kept.values())]
+        last = max(kept)
+        for i in range(len(cur)):
+            if i in kept:
+                meta.append(old_meta[kept[i]])
+                continue
+            o = next((o for o in gone if old[o][0] == cur[i][0] and _same_send(old_tuples[o], cur_tuples[i], i < last)), None)
+            if o is not None:   # the same person's line with other words: an edit, as old as it was
+                gone.remove(o)
+                e = dict(old_meta[o], text=cur[i][1], mine=bool(cur[i][2]))
+                added.append(dict(e, edited=True))
+            else:   # after the last kept line it is new; before it, an older line scrolled back into view
+                e = entry(i, True, None) if i < last or is_baseline else entry(i, False, now)
+                added.append(e)
+            meta.append(e)
+        return meta, added
+    for i in range(overlap, len(cur)):
+        e = entry(i, bool(is_baseline), None if is_baseline else now)
+        if not overlap and not is_baseline:
+            e['unanchored'] = True   # nothing says when it arrived: it may be old, so its send time counts
+        meta.append(e)
+        added.append(e)
     return meta, added
 
 
-def fmt_chat_item(e, now):
-    """Format one tracked chat entry for listener/decider context with clock + relative time (or history marker)."""
+def _same_send(old_line, cur_line, in_the_middle):
+    """Could these two lines of one sender be one message, edited? By the send time where the platform shows it, else
+    only when lines after it stayed (at the end it may as well be a deletion and a new message)."""
+    if len(old_line) > 3 and len(cur_line) > 3 and old_line[3] is not None and cur_line[3] is not None:
+        return abs(old_line[3] - cur_line[3]) <= 5
+    return in_the_middle
+
+
+def fmt_chat_item(e, now, recent_s=0):
+    """One tracked chat entry for the class log with clock + relative time (or history marker).
+    The platform's send time (to the minute) is used for history, and for a line that appeared with no earlier line to
+    place it by and was sent long ago; history sent within recent_s is flagged `recent`. A line seen arriving keeps the
+    second it was seen, so a browser clock that is wrong does not age it."""
     d = {'from': e['from'], 'text': e['text']}
     if e.get('mine'):
         d['mine'] = True
+    sent, t = e.get('sent'), e.get('t')
     if e.get('history'):
         d['history'] = True
+        if sent is not None and recent_s and now - sent <= recent_s:
+            d['recent'] = True
+    if sent is not None and (e.get('history') or t is None or (e.get('unanchored') and t - sent > 150)):
+        d['time'] = time.strftime('%H:%M', time.localtime(sent))
+        d['age'] = TL.fmt_age_minutes(now, sent)
+    elif e.get('history'):
         d['time'] = 'before join'
-    elif e.get('t') is not None:
-        d['time'] = time.strftime('%H:%M:%S', time.localtime(e['t']))
-        d['age'] = TL.fmt_age(now, e['t'])
+    elif t is not None:
+        d['time'] = time.strftime('%H:%M:%S', time.localtime(t))
+        d['age'] = TL.fmt_age(now, t)
     return d
 
 
@@ -165,28 +230,13 @@ def fmt_done_list(done, now, limit=6):
     return out
 
 
-def fmt_heard_clips(clips, texts, now):
-    """Stamp each transcribed 8 s audio clip with relative (-Ns) and clock (HH:MM:SS) time."""
-    lines = []
-    for c, txt in zip(clips, texts):
-        if not txt:
-            continue
-        raw_t = c.get('t')
-        if raw_t:
-            ts = raw_t / 1000.0 if raw_t > 1e11 else float(raw_t)
-        else:
-            ts = now
-        lines.append('[%s %s] %s' % (TL.fmt_age(now, ts), time.strftime('%H:%M:%S', time.localtime(ts)), txt))
-    return '\n'.join(lines)
-
-
 def one_line(text, n=220):
     t = re.sub(r'\s+', ' ', text or '').strip()
     return t if len(t) <= n else t[:n - 1].rstrip() + '…'
 
 
 def why_line(heard, reason):
-    """One-line explanation for student notifications: what the teacher just said + the decider's reason."""
+    """One-line explanation for student notifications: what the teacher just said + the deciding model's reason."""
     parts = []
     h = TL.short(heard, 140) if heard else ''
     r = one_line(reason, 200) if reason else ''
@@ -207,7 +257,7 @@ class Agent:
         self.ev = EventLog(lg.get('dir', 'logs'), self.class_name or default_class_name(c.get('url')) or c.get('platform') or 'class', session_id)
         self.log = lambda msg, quiet=False: self.ev.emit('note', msg, quiet=quiet, text=msg)
         idn = identity.names(cfg)
-        self.names = idn['all']            # every name the student may be called by (listener, decider, name_hit)
+        self.names = idn['all']            # every name the student may be called by (the deciding model, name_hit)
         self.full_names = idn['full']      # full names: someone else shown like this is a namesake
         self.display = idn['display']      # the one name the agent types and the room should show
         self.me = self.display
@@ -218,25 +268,41 @@ class Agent:
                        note=lambda m: self.ev.emit('note', 'retry: ' + m, quiet=True, text='retry: ' + m))
         self.notify = Notifier(cfg.get('notify'), lambda m: None, lambda m: self.ev.emit('error', 'ERROR ' + m, where='notify', message=m))
         a = cfg.get('agent') or {}
-        self.thr = a.get('threshold', 0.3); self.cool = self.cool_base = a.get('cooldown_s', 8); self.cool_max = a.get('max_cooldown_s', 60); self.min_level = a.get('min_audio_level', 0.002)
-        self.calm_s = a.get('calm_s', 20)               # quiet this long (both scores under the threshold) = the moment passed
-        self.repeat_s = a.get('repeat_window_s', 180)   # a cue that sounds like one already handled within this window...
-        self.repeat_sim = a.get('repeat_similarity', 0.7)   # ...(share of what is heard now that was heard then) is not asked again
+        self.min_level = a.get('min_audio_level', 0.002)
+        self.recent_s = a.get('join_recent_s', 180)     # chat sent this shortly before a (re)join still counts as going on
+        self.stale_s = a.get('stale_s', 6)              # an answer older than this is checked again before it is posted
+        self.audio_s = a.get('decide_audio_s', 0)      # how much sound the deciding model hears
+        self.gate_on = a.get('gate', False)              # false: the deciding model reads every sentence itself
         self.perms = cfg.get('permissions') or {}
         self.lang = c.get('language', 'the class language')
         self.transcript_mode = lg.get('transcript', 'all')   # all | wakes | off
-        self.snaps = collections.deque(); self.wins = collections.deque(maxlen=4)
-        self.done, self.last, self.last_wake = [], {}, 0
-        self.below_since = None
-        self.handled = collections.deque(maxlen=12)   # past wakes: {t, grams, changes, asks, nothing, named}
+        self.done, self.last = [], {}
         self.told = []                                # (time, on-screen text, message trigrams) of notify_student calls
-        self.pool = cf.ThreadPoolExecutor(4); self.tpool = cf.ThreadPoolExecutor(2)
-        self.heard = {}               # chunk start ms -> transcript (shared by the live transcript and wakes)
+        self.hearing = Hearing(self.min_level, on_error=lambda m: self.ev.emit('error', 'ERROR ' + m, where='audio', message=m))
+        self.clog = ClassLog()
+        self.asr_pool = cf.ThreadPoolExecutor(3); self.gate_pool = cf.ThreadPoolExecutor(1); self.act_pool = cf.ThreadPoolExecutor(1)
+        self.asr_jobs = {}            # future -> the piece of sound being written down
+        self.gate_job = None; self.ungated = []; self.ungated_at = 0
+        self.act_job = None           # the decision being made
+        self.pending = {}             # why the deciding model should be asked -> when
+        self.waiting_since = None     # it said the request was cut off
+        self.recheck = None           # what a late answer wanted to do
+        self.epoch = 0                # goes up on every rejoin: answers from before it are asked again
+        self.act_seen = 0             # the class log up to here has been read by the deciding model
+        self.prev_check = None
+        self.heard = collections.deque(maxlen=8)     # (end, text)
+        self.said = collections.deque(maxlen=600)    # classmates' chat: (when sent or seen, who, text, history)
+        self.deaf = set()             # jobs that are failing now: asr, actor, audio
+        self.fails = collections.Counter(); self.last_fallback = 0; self.outage = None
+        self.last_audio = None; self.last_sound = None
+        self.status_now = {'participants': 0, 'mine': [], 'screen': ''}
         self.n = collections.Counter()
         self.adapter_actions = []
         self.prev_chat, self.chat_seen, self.chat_baseline = [], [], True
+        self.my_chat = []           # my own messages the platform shows with a time: (text, sent)
+        self.joined_at = None       # when the chat was last snapshotted on entering the room
         self.prev_status, self.prev_notes = {}, ''
-        self.last_room = 0          # when the room check last ran
+        self.had_status = False      # the first participant list is not news
         self.me_seen = False
         self.marked = None          # the adapter marks my own row (self / me); None until the first state
         self.sent = {}              # chat texts the agent typed -> time (own messages when the room cannot say)
@@ -289,24 +355,12 @@ class Agent:
                      summary=('told you: ' + body) if about == 'you' else '%s notification' % about)
         return ok
 
-    # ---- transcripts ----
-    def transcribe(self, chunk):
-        k = chunk['t']
-        if k not in self.heard:
-            self.heard[k] = self.llm.transcribe(chunk['b64'], self.lang)
-        return self.heard[k]
-
-    def live_transcript(self, chunk):
-        text = self.transcribe(chunk)
-        if text:
-            self.ev.emit('speech', 'HEARD ' + text[:160], quiet=True, text=text, start=round(chunk['t'] / 1000, 3), end=round(chunk['t'] / 1000 + 8, 3), level=chunk.get('level'))
-
     def run(self):
         c = self.cfg['class']
         self.ev.emit('session_start', 'START %s until %s' % (self.class_name or c.get('url') or c.get('platform', 'class'), time.strftime('%H:%M', time.localtime(self.end)) if self.end else 'the tab closes'),
                      class_={k: v for k, v in c.items() if k not in ('cdp_url', '_join_name')}, me=self.me, profile=masked_profile(self.cfg.get('profile')),
-                     permissions=self.perms, models={k: (v if isinstance(v, str) else v.get('model')) for k, v in (self.cfg['llm'].get('models') or {}).items()},
-                     threshold=self.thr, until=self.end, log_dir=self.ev.dir)
+                     permissions=self.perms, models={k: self.llm.spec(k).get('model') for k in ('asr', 'asr_fallback', 'gate', 'gate_fallback', 'actor', 'actor_fallback')},
+                     until=self.end, log_dir=self.ev.dir)
         try:
             self._run()
         except KeyboardInterrupt:
@@ -401,10 +455,8 @@ class Agent:
                     self.set_state('in_room', detail=opened)
                 if self.chat_baseline:
                     self.capture_chat_baseline(d)
-                new = d.get('c') or []
-                if not new:
-                    time.sleep(1); continue
-                self.step(d, new)
+                self.step(d, d.get('c') or [])
+                self.idle(0.5)
             except KeyboardInterrupt:
                 raise
             except Exception as e:
@@ -439,7 +491,9 @@ class Agent:
         """Open the class again and re-enter, waiting up to class.join_timeout_min (never past the end time). With an
         end time it keeps trying until then; without one, a rejoin that times out ends the session."""
         self.n['rejoins'] += 1; self.last_rejoin = time.time(); self.dropped_since = None
-        self.chat_baseline = True; self.snaps.clear()
+        self.chat_baseline = True
+        self.epoch += 1; self.pending.clear(); self.waiting_since = None
+        self.clog.add('me', 'ME dropped out of the class (%s) and is joining again' % why)
         self.set_state('rejoining', detail=why)
         limit = float(self.cfg['class'].get('join_timeout_min', 30)) * 60
         if self.end:
@@ -499,6 +553,51 @@ class Agent:
         t = (m.get('text') or '').strip()
         return (time.time() - self.sent.get(t, 0) < 900) if namesake else True
 
+    def chat_rows(self, st, me, ppl, marked, now):
+        """The visible chat as (from, text, mine, sent) tuples, newest last; also notes my own timed messages
+        (the adapter's `my_chat` reaches further back than the visible slice)."""
+        msgs = (st.get('chat') or [])[-15:]
+        sent = sent_times([m.get('time') for m in msgs], st.get('clock'), now)
+        rows = [(m.get('from', ''), m.get('text', ''), self.chat_mine(m, me, ppl, marked), s) for m, s in zip(msgs, sent)]
+        older = st.get('my_chat') or []
+        mine = [(m.get('text', ''), s) for m, s in zip(older, sent_times([m.get('time') for m in older], st.get('clock'), now)) if s is not None]
+        self.my_chat = (mine or [(tx, s) for _, tx, m, s in rows if m and s is not None])[-3:]
+        return rows
+
+    def emit_chat(self, e):
+        extra = {'history': True} if e['history'] else {}
+        tag = ['history'] if e['history'] else []
+        if e.get('edited'):
+            extra['edited'] = True
+            tag.append('edited')
+        if e.get('sent') is not None:
+            extra['sent'] = round(e['sent'], 3)
+            if e['history']:
+                tag.append('sent ' + time.strftime('%H:%M', time.localtime(e['sent'])))
+        self.ev.emit('chat', 'CHAT %s%s%s: %s' % (e['from'], ' (me)' if e['mine'] else '', ' (%s)' % ', '.join(tag) if tag else '', e['text'][:120]),
+                     quiet=True, **{'from': e['from'], 'text': e['text'], 'mine': e['mine'], **extra})
+        self.log_chat(e)
+
+    def log_chat(self, e):
+        """One chat line into the class log, and a reason to look when a classmate just wrote it."""
+        now = time.time()
+        # "just before I joined" is measured from the join, so a line cannot stop being recent while it is being logged
+        d = fmt_chat_item(e, now, self.recent_s and self.recent_s + max(0, now - (self.joined_at or now)))
+        who = '[me]' if e['mine'] else '[%s]' % e['from']
+        mark = ''
+        if e['history']:
+            mark = ' (just before I joined)' if d.get('recent') else ' (before I joined)'
+        if e.get('edited'):
+            mark += ' (edited)'
+        stamp = d.get('time') if d.get('time') and d['time'] != 'before join' else None
+        self.clog.add('history' if e['history'] else 'me' if e['mine'] else 'chat', 'chat %s%s: %s' % (who, mark, e['text'][:300]),
+                      t=now, stamp=stamp)
+        if not e['mine']:
+            when = e.get('sent') if e['history'] else e.get('t')
+            self.said.append((when, e['from'], e['text'], bool(e['history'])))
+            if not e['history'] and not e.get('edited'):
+                self.trigger('chat')
+
     def identity_check(self, st, ppl, me, marked):
         """After joining: fill a name prompt the room opens, make sure the room shows the chosen display name for my own
         participant (rename where the platform allows, else tell the student), and warn once per person when someone
@@ -556,14 +655,19 @@ class Agent:
         if self.marked is None or marked != self.marked:
             self.marked = marked
         me = self.resolve_me(st, ppl, marked)
-        chat3 = [(m.get('from', ''), m.get('text', ''), self.chat_mine(m, me, ppl, marked)) for m in (st.get('chat') or [])][-15:]
         now = time.time()
+        chat3 = self.chat_rows(st, me, ppl, marked, now)
         self.chat_seen, added = align_chat(self.prev_chat, self.chat_seen, chat3, now, is_baseline=True)
         self.chat_baseline = False
+        self.joined_at = now
         self.prev_chat = chat3
+        self.clog.add('me', 'ME joined the class')
         for e in added:
-            self.ev.emit('chat', 'CHAT %s%s (history): %s' % (e['from'], ' (me)' if e['mine'] else '', e['text'][:120]),
-                         quiet=True, **{'from': e['from'], 'text': e['text'], 'mine': e['mine'], 'history': True})
+            self.emit_chat(e)
+        # walked in on something? look once the first sound is there (or after 9 s without any)
+        if st.get('notes') or (self.recent_s and any(e['history'] and not e['mine'] and e.get('sent') is not None
+                                                     and now - e['sent'] <= self.recent_s for e in added)):
+            self.trigger('joined', 9)
 
     def room_events(self, st, chat3, notes, mine_row, now=None):
         now = time.time() if now is None else now
@@ -571,30 +675,44 @@ class Agent:
         self.chat_baseline = False
         self.prev_chat = chat3
         for e in added:
-            extra = {'history': True} if e['history'] else {}
-            self.ev.emit('chat', 'CHAT %s%s%s: %s' % (e['from'], ' (me)' if e['mine'] else '', ' (history)' if e['history'] else '', e['text'][:120]),
-                         quiet=True, **{'from': e['from'], 'text': e['text'], 'mine': e['mine'], **extra})
+            self.emit_chat(e)
         cur = {}
         for p in st.get('participants') or []:   # keyed by (name, mine): a namesake is another person
             cur[(p.get('name', ''), bool(mine_row(p)))] = set(p.get('status') or [])
-        for key in set(cur) | set(self.prev_status):
+        moved = {'joined': [], 'left': []}
+        for key in sorted(set(cur) | set(self.prev_status)):
             name, mine = key
+            who = '[me]' if mine else '[%s]' % name
             if key not in self.prev_status and self.prev_status:
                 self.ev.emit('presence', quiet=True, name=name, change='joined', mine=mine)
+                moved['joined'].append(name)
             elif key not in cur:
                 self.ev.emit('presence', quiet=True, name=name, change='left', mine=mine)
+                moved['left'].append(name)
             a, b = self.prev_status.get(key, set()), cur.get(key, set())
-            for s in b - a:
-                self.ev.emit('status', quiet=True, name=name, status=s, change='on', mine=mine)
-            for s in a - b:
-                self.ev.emit('status', quiet=True, name=name, status=s, change='off', mine=mine)
+            for change, statuses in (('on', b - a), ('off', a - b)):
+                for s in sorted(statuses):
+                    self.ev.emit('status', quiet=True, name=name, status=s, change=change, mine=mine)
+                    if s in ROLE_STATUSES:
+                        continue
+                    self.clog.add('me' if mine else 'status', '%s %s %s' % (who, s, change))
+                    if change == 'on' and not mine and self.had_status:
+                        self.trigger('status')
+        self.had_status = True
+        for change, names in moved.items():
+            if names:
+                self.clog.add('presence', '%s: %s%s' % (change, ', '.join(names[:8]), ' and %d more' % (len(names) - 8) if len(names) > 8 else ''))
         self.prev_status = cur
         if notes != self.prev_notes:
             if notes:
                 self.ev.emit('screen', 'SCREEN ' + notes[:160], quiet=True, text=notes)
+            self.clog.add('screen', 'screen: ' + (notes[:600] or '(cleared)'))
+            if notes:
+                self.trigger('screen')
             self.prev_notes = notes
 
     def step(self, d, new):
+        """One look at the room: `d` is the adapter's tick, `new` the recorder windows since the last one (often none)."""
         if d.get('err'):
             self.ev.emit('error', where='adapter', message=d['err'][:300])
         st = d.get('state') or {}
@@ -604,153 +722,351 @@ class Agent:
             self.marked = marked
         me = self.resolve_me(st, ppl, marked)
         mine_row = (lambda p: bool(p.get('self'))) if marked else (lambda p: self.is_me(p.get('name'), me))
-        chat3 = [(m.get('from', ''), m.get('text', ''), self.chat_mine(m, me, ppl, marked)) for m in (st.get('chat') or [])][-15:]
-        chat = [(a, b) for a, b, _ in chat3]
+        chat3 = self.chat_rows(st, me, ppl, marked, time.time())
         notes = st.get('notes') or ''
         try:
             self.identity_check(st, ppl, me, marked)
         except Exception as e:
             self.ev.emit('error', 'ERROR identity check %r' % e, where='identity', message=repr(e))
         now = time.time()
+        self.status_now = {'participants': len(ppl), 'mine': [s for p in ppl if mine_row(p) for s in (p.get('status') or [])],
+                           'screen': notes, 'me': me, 'chat': [(a, b) for a, b, *_ in chat3]}
         self.room_events(st, chat3, notes, mine_row, now)
-        tags = collections.defaultdict(set)
-        for p in ppl:
-            if not mine_row(p):
-                for s in p.get('status') or []:
-                    tags[s].add(p.get('name', ''))
-        mine = [s for p in ppl if mine_row(p) for s in (p.get('status') or [])]
-        self.snaps.append((now, dict(tags), chat, notes))
-        while self.snaps and now - self.snaps[0][0] > 32:
-            self.snaps.popleft()
-        tl = TL.render(list(self.snaps), now, len(ppl), mine, self.done)
-        for c in new:
-            self.wins.append(c)
-            self.n['chunks'] += 1
-            loud_c = c.get('level', 1) >= self.min_level
-            if loud_c and self.transcript_mode == 'all' and self.n['chunks'] % 2 == 0:
-                self.tpool.submit(self.live_transcript, c)
-        loud = [c for c in new if c.get('level', 1) >= self.min_level]
-        S = {'participants': len(ppl), 'others_by_status': {k: sorted(v)[:8] for k, v in tags.items() if v}, 'my_status': mine,
-             'chat_last': [fmt_chat_item(e, now) for e in self.chat_seen[-8:]],
-             'on_screen': notes, 'already_done_by_me': fmt_done_list(self.done, now, limit=6)}
-        if self.namesakes:
-            S['namesakes_in_room'] = sorted(self.namesakes)[:6]
-        fa = self.pool.submit(self.llm.listen, prompts.listener(self.cfg, S), loud[-1]['b64']) if loud else None
-        # both cheap models run on every tick, in parallel: MiMo on the newest audio window, Qwen on the room timeline
-        # (chat, hands, reactions and other participant statuses over the last ~30 s, plus anything on screen)
-        self.last_room = now
-        fr = self.pool.submit(self.llm.room, prompts.room(self.cfg, TL.for_room(tl)))
-        pa = fa.result() if fa else 0.0
-        pr = fr.result() if fr else 0.0
-        self.n['checks'] += 1
-        self.ev.emit('check', 'check audio %.2f room %.2f%s' % (pa, pr, '' if loud else ' (silent)'), quiet=True,
-                     audio=round(pa, 3), room=round(pr, 3), silent=not loud, level=max([c.get('level', 0) for c in new] or [0]),
-                     cost_usd=round(self.llm.cost, 5), participants=len(ppl))
-        score, by = max(pa, pr), ('audio' if pa >= pr else 'room')
-        if score < self.thr:
-            self.below_since = self.below_since or now
-            if now - self.below_since >= self.calm_s:
-                self.cool = self.cool_base      # quiet for a while: the moment passed, back to normal sensitivity
-        elif now - self.last_wake >= self.cool:
-            self.below_since = None
-            self.last_wake = now
-            acted = self.wake(S, tl, me, chat3, score, by)
-            # acted: the same moment usually goes on (teacher repeating the name), wait longer before asking again.
-            # nothing to do: stay at the normal cooldown, so a call that comes right after (the student's own name) is not
-            # missed; a cue that only repeats is skipped as already handled (no decider call).
-            self.cool = min(self.cool_max, max(self.cool * 2, 30)) if acted is True else self.cool_base
-        else:
-            self.below_since = None
-            self.skip('cooldown', score, by, wait_s=round(self.cool - (now - self.last_wake), 1))
+        if new:
+            self.listen(new)
+        self.pump()
 
-    def skip(self, reason, score, by, **kw):
-        """A check reached the threshold but the decider was not asked: logged, so 'handled' and 'missed' differ."""
-        self.n['skips'] += 1; self.n['skip_' + reason] += 1
-        self.ev.emit('skip', 'SKIP %s %.2f (%s)%s' % (reason, score, by, (' same as ' + kw['same_as']) if kw.get('same_as') else ''),
-                     quiet=True, reason=reason, score=round(score, 2), by=by, **kw)
+    # ---- hearing ----
+    def listen(self, new):
+        now = time.time()
+        self.last_audio = now
+        self.deaf.discard('audio')
+        if any(w.get('level', 1) >= self.min_level for w in new):
+            self.last_sound = now
+        pieces = []
+        for w in new:
+            self.n['chunks'] += 1
+            pieces += self.hearing.add(w)
+        hint = self.names[0] if self.names else ''
+        for piece in pieces:
+            self.asr_jobs[self.asr_pool.submit(self.llm.transcribe, piece['b64'], piece['format'], self.lang, hint,
+                                                piece.get('pcm'), piece.get('lead', 0.0))] = piece
+            if 'asr' in self.deaf:
+                self.fallback_look('degraded', now)
+        level = max([w.get('level', 0) for w in new] or [0])
+        self.n['checks'] += 1
+        self.ev.emit('check', 'check level %.3f' % level, quiet=True, silent=level < self.min_level, level=level,
+                     cost_usd=round(self.llm.cost, 5), participants=self.status_now['participants'])
+        if 'joined' in self.pending:
+            self.pending['joined'] = now
+
+    def collect_speech(self):
+        for fut in [f for f in self.asr_jobs if f.done()]:
+            piece = self.asr_jobs.pop(fut)
+            try:
+                text = fut.result()
+            except Exception as e:
+                self.failing('asr', e, 'I cannot write down what is said (speech-to-text keeps failing). I still listen '
+                             'with the deciding model every few seconds, but check the class yourself.', after=2)
+                continue
+            self.recovered('asr')
+            if not text:
+                continue
+            self.heard.append((piece['end'], text))
+            self.clog.add('speech', 'heard: ' + text, t=piece['end'])
+            if self.transcript_mode == 'all':
+                self.ev.emit('speech', 'HEARD ' + text[:160], quiet=True, text=text, start=round(piece['start'], 3),
+                             end=round(piece['end'], 3), level=piece.get('level'))
+            if not self.ungated:
+                self.ungated_at = time.time()
+            self.ungated.append(text)
+            if self.name_hit(text):
+                self.trigger('name')
+            if self.waiting_since:
+                self.waiting_since = None
+                self.trigger('continue')
+
+    def gate(self):
+        if self.gate_job and self.gate_job[0].done():
+            fut, seq, text = self.gate_job
+            self.gate_job = None
+            try:
+                yes = fut.result()
+            except Exception as e:   # no gate: let the deciding model look, but not after every few words
+                self.ev.emit('note', 'gate failed, asking the deciding model directly', quiet=True, text='gate failed: %s' % str(e)[:200])
+                if getattr(e, 'account', False):
+                    self.account_problem(e)
+                else:
+                    self.fallback_look('speech', time.time())
+            else:
+                self.n['gates'] += 1
+                self.ev.emit('gate', 'gate %s' % ('yes' if yes else 'no'), quiet=True, check=yes,
+                             text=text[-200:] if self.transcript_mode == 'all' else '')
+                if yes and seq > self.act_seen:     # not when the deciding model has read this speech meanwhile
+                    self.trigger('speech')
+        # A sentence still going on is judged with its next piece: the rest of the request is in there anyway.
+        if not self.gate_on and self.ungated and (len(self.ungated) >= 2 or self.ungated[-1].rstrip().endswith(SENTENCE_END)
+                                                  or time.time() - self.ungated_at > GATE_WAIT_S):
+            self.ungated = []           # one model: it reads every sentence itself
+            self.trigger('speech')
+        if self.gate_on and not self.gate_job and self.ungated and (len(self.ungated) >= 2 or self.ungated[-1].rstrip().endswith(SENTENCE_END)
+                                                   or time.time() - self.ungated_at > GATE_WAIT_S):
+            text = ' '.join(self.ungated[-3:])
+            self.ungated = []
+            fut = self.gate_pool.submit(self.llm.gate, prompts.gate(self.cfg), self.clog.text(),
+                                        'NOW %s. Newest speech: %s' % (clock(time.time()), text))
+            self.gate_job = (fut, self.clog.seq, text)
+
+    # ---- deciding ----
+    def trigger(self, why, delay=None):
+        due = time.time() + (MERGE_S.get(why, 0) if delay is None else delay)
+        self.pending[why] = min(due, self.pending.get(why, due))
+
+    def fallback_look(self, why, now):
+        """Something upstream is broken: ask the deciding model directly, at most every 8 s."""
+        if now - self.last_fallback >= 8:
+            self.last_fallback = now
+            self.trigger(why)
+
+    def facts(self, now):
+        """What code can count in the chat, so the model need not: facts, never verdicts."""
+        out, numbers, same = [], {}, collections.defaultdict(set)
+        for when, who, text, history in self.said:
+            if when is None or now - when > (180 if history else 120):    # history times have no seconds
+                continue
+            if TL.is_number(text):
+                numbers[who] = when
+            else:
+                same[re.sub(r'\s+', ' ', text).strip().translate(DIGITS)].add(who)
+        if numbers:
+            out.append('Classmates who posted a number in the chat in the last 2 minutes: %d different %s (%s to %s).' % (
+                len(numbers), 'person' if len(numbers) == 1 else 'people', clock(min(numbers.values())),
+                clock(max(numbers.values()))))
+        else:
+            out.append('No classmate has posted a number in the chat in the last 2 minutes.')
+        for text, who in sorted(same.items(), key=lambda x: -len(x[1]))[:3]:
+            if len(who) >= 3:
+                out.append('%d classmates posted "%s" in the last 2 minutes.' % (len(who), TL.short(text, 40)))
+        if self.walked_in(now):      # so that an old roll call further up is not taken for the one going on at the join
+            late = [(who, text) for when, who, text, history in self.said
+                    if history and when is not None and self.joined_at - when <= self.recent_s]
+            posted = {who for who, text in late if TL.is_number(text)}
+            out.append('In the last minutes before I joined, %d different classmates wrote in the chat; %d of them posted a number.' % (
+                len({who for who, _ in late}), len(posted)))
+        mine = dict(self.my_chat)
+        mine.update(self.sent)
+        if mine:
+            out.append('My own recent chat messages: ' + '; '.join('"%s" %s ago' % (TL.short(tx, 40), TL.fmt_age(now, t).lstrip('-'))
+                                                                 for tx, t in sorted(mine.items(), key=lambda x: x[1])[-3:]))
+        return out
+
+    def walked_in(self, now):
+        return bool(self.joined_at and now - self.joined_at < 180 and self.recent_s and
+                    any(history and when is not None and self.joined_at - when <= self.recent_s for when, _, _, history in self.said))
+
+    def now_block(self, reasons, now):
+        s = self.status_now
+        lines = ['NOW %s. You are asked because: %s.' % (clock(now), '; '.join(WHY_CALLED.get(r, r) for r in reasons)),
+                 'My name in the room: %s. My hand and statuses: %s. On screen: %s' % (
+                     self.me, ', '.join(s['mine']) or 'none', TL.short(s['screen'], 600) or 'nothing')]
+        if self.namesakes:
+            lines.append('Namesakes in the room (other people): %s' % ', '.join(sorted(self.namesakes)[:6]))
+        lines += self.facts(now)
+        if self.walked_in(now):
+            lines.append(prompts.WALKED_IN % {'joined': 'at %s' % clock(self.joined_at)})
+        if 'recheck' in reasons and self.recheck:
+            at, what, why = self.recheck
+            lines.append('At %s you were about to %s (because: %s), but the answer came late and nothing was done. Read what '
+                         'happened since and decide again.' % (clock(at), what, why))
+        if self.outage:
+            lines.append('Since %s no model could be reached, so nothing in that time was judged. If the class was asked for something '
+                         'in the last 2 minutes of the log (the teacher asked, or at least three classmates are answering) and there is '
+                         'no answer of yours, it still needs one now, even if the teacher has moved on.' % clock(self.outage))
+        if self.prev_check:
+            lines.append('You were last asked at %s.' % clock(self.prev_check))
+        return '\n'.join(lines)
+
+    def start_decision(self):
+        now = time.time()
+        if self.act_job or not self.pending or min(self.pending.values()) > now or not self.adapter_actions:
+            return
+        reasons = sorted(r for r, due in self.pending.items() if due <= now or r != 'retry')
+        for r in reasons:
+            self.pending.pop(r, None)
+        tools = self.tools()
+        block = self.now_block(reasons, now)
+        heard = ' '.join(x for t, x in list(self.heard)[-4:] if now - t <= 25)
+        audio = self.hearing.last(self.audio_s or 20) if self.audio_s or 'asr' in self.deaf else None
+        fut = self.act_pool.submit(self.llm.act, prompts.actor(self.cfg, tools, self.perms, sound=bool(self.audio_s or 'asr' in self.deaf)), self.clog.text(), audio, block)
+        self.act_job = {'fut': fut, 't': now, 'seq': self.clog.seq, 'reasons': reasons, 'epoch': self.epoch, 'heard': heard,
+                        'screen': self.status_now['screen'], 'facts': self.facts(now)}
+        self.act_seen = self.clog.seq
+        self.prev_check = now
+        self.n['wakes'] += 1
+        named = self.name_hit(heard)
+        kw = {'heard': heard} if self.transcript_mode != 'off' else {}
+        self.ev.emit('wake', 'WAKE %s%s' % ('+'.join(reasons), (' heard: ' + heard[-120:]) if heard and kw else ''), by='+'.join(reasons),
+                     name_heard=named, sound=bool(audio), **kw)
+
+    def calls_of(self, d):
+        """The model's actions as (name, args), without anything malformed; at most one chat message."""
+        known = {t['name'] for t in self.tools()}
+        alias = {'chat': 'send_chat', 'hand': 'set_hand', 'notify': 'notify_student', 'poll': 'answer_poll'}
+        out, posted = [], False
+        for act in d.get('acts') or []:
+            name = act.get('do') or act.get('tool') or act.get('action')
+            name = alias.get(name, name) if isinstance(name, str) else None
+            args = {k: v for k, v in act.items() if k not in ('do', 'tool', 'action')}
+            if isinstance(args.get('args'), dict):
+                args = args['args']
+            if name == 'notify_student' and not args.get('message'):
+                args = {'message': str(args.get('text') or d.get('why') or '')}
+            if name == 'no_action':
+                continue
+            if name not in known:
+                self.ev.emit('error', where='decider', message='unknown action %r' % name)
+                continue
+            if name == 'send_chat':
+                if posted or not isinstance(args.get('text'), str):
+                    continue
+                posted = True
+                args = {'text': args['text']}
+            out.append((name, args))
+        return out[:3]
+
+    def decision(self):
+        job = self.act_job
+        if not job or not job['fut'].done():
+            return
+        self.act_job = None
+        try:
+            d = job['fut'].result()
+        except Exception as e:
+            self.failing('actor', e, 'I cannot reach any model that decides. I am still in the class but will not answer '
+                         'anything until it is back: check the class yourself.')
+            if not getattr(e, 'account', False):      # keep trying until one answers: every 10 s, after 2 minutes every 30 s
+                self.outage = self.outage or job['t']
+                self.trigger('retry', 10 if time.time() - self.outage < 120 else 30)
+            return
+        self.outage = None
+        self.recovered('actor')
+        now = time.time()
+        why = str(d.get('why') or '')[:200]
+        calls = self.calls_of(d)
+        ctx = {'time': clock(job['t']), 'by': '+'.join(job['reasons']), 'name_heard': self.name_hit(job['heard']),
+               'on_screen': TL.short(job['screen'], 200), 'facts': [re.sub(r'[0-9۰-۹]{5,}', lambda m: mask(m.group(0)), x) for x in job['facts']],
+               'already_done': fmt_done_list(self.done, now, limit=4)}
+        if self.transcript_mode != 'off':
+            ctx['heard'] = job['heard'][-300:]
+        shown = calls or [('no_action', {'reason': why or 'nothing needed'})]
+        self.ev.emit('decision', 'DECIDE ' + ', '.join(n for n, _ in shown), quiet=True,
+                     calls=[{'tool': n, 'args': a} for n, a in shown], reason=None if calls else (why or 'nothing needed'),
+                     why=why, wait=bool(d.get('wait')), reasoning=(d.get('reasoning') or '')[:2000] or None, model=d.get('model'),
+                     role=d.get('slot'), seconds=round(now - job['t'], 2), ctx=ctx)
+        if d.get('wait') and not calls:
+            self.waiting_since = now
+            return
+        if job['epoch'] != self.epoch:        # decided before the drop: look again from inside the room
+            if calls:
+                self.trigger('retry', 0)
+            return
+        public = [(n, a) for n, a in calls if n != 'notify_student']
+        if public and now - job['t'] > self.stale_s and 'recheck' not in job['reasons'] \
+                and self.clog.since(job['seq'], ('speech', 'chat', 'status', 'screen', 'presence', 'me')):
+            self.recheck = (job['t'], ' and '.join('%s %s' % (n, json.dumps(a, ensure_ascii=False)) for n, a in public), why)
+            self.ev.emit('note', 'late answer, checked again before acting', quiet=True,
+                         text='the answer came %.0f s late and the room moved on: checking again' % (now - job['t']))
+            self.trigger('recheck')
+            calls = [c for c in calls if c not in public]
+        s = self.status_now
+        for name, args in calls:
+            self.execute(name, args, s.get('me') or self.me, s.get('chat') or [], job['heard'], s['screen'],
+                         cue=why, why=why, since=job['t'])
+
+    # ---- when something is broken ----
+    def failing(self, job, e, text, after=1):
+        if getattr(e, 'account', False):
+            return self.account_problem(e)
+        self.fails[job] += 1
+        self.ev.emit('note', '%s failing' % job, quiet=True, text='%s failing: %s' % (job, str(e)[:200]))
+        if self.fails[job] >= after and job not in self.deaf:
+            self.deaf.add(job)
+            self.send('Class needs you', text, 'you')
+
+    def recovered(self, job):
+        self.fails[job] = 0
+        if job in self.deaf:
+            self.deaf.discard(job)
+            self.send('Class agent', 'Working again: %s.' % {'asr': 'I can write down what is said', 'actor': 'I can decide'}.get(job, job), 'you')
+
+    def account_problem(self, e):
+        if not self.n['told_account']:
+            self.n['told_account'] += 1
+            self.send('Class needs you', 'The model key was refused or has run out of credit, so I cannot follow the class. '
+                      'Join yourself. (%s)' % str(e)[:120], 'you')
+
+    def health(self):
+        """Going deaf without an error: no recordings at all, or nothing but silence for a long time."""
+        now = time.time()
+        if self.join_state != 'in_room' or self.n['told_no_audio']:
+            return
+        since = self.last_audio or self.joined_at
+        if since and now - since > 90 and 'audio' not in self.deaf:
+            self.deaf.add('audio')
+            self.send('Class needs you', 'No class sound has reached me for 90 seconds. I still follow the chat, but check '
+                      'the class yourself.', 'you')
+        since = self.last_sound or self.joined_at
+        if since and now - since > 600 and self.last_audio and not self.n['told_silence']:
+            self.n['told_silence'] += 1
+            self.send('Class needs you', 'I have heard only silence for 10 minutes. If the class is talking, I cannot hear it: '
+                      'check it yourself.', 'you')
+
+    # ---- moving the background work along ----
+    def pump(self):
+        if self.waiting_since and time.time() - self.waiting_since > 8:     # no more words came: decide on what there is
+            self.waiting_since = None
+            self.trigger('continue')
+        self.collect_speech()
+        self.gate()
+        self.decision()
+        self.start_decision()
+        self.health()
+
+    def running(self):
+        out = list(self.asr_jobs)
+        if self.gate_job:
+            out.append(self.gate_job[0])
+        if self.act_job:
+            out.append(self.act_job['fut'])
+        return out
+
+    def busy(self):
+        return bool(self.asr_jobs or self.gate_job or self.act_job
+                    or any(due - time.time() <= 1 for due in self.pending.values()))
+
+    def idle(self, seconds):
+        """Wait for up to `seconds`, less when an answer arrives or a look is due."""
+        now = time.time()
+        if self.pending and not self.act_job:
+            seconds = min(seconds, max(0.05, min(self.pending.values()) - now))
+        running = [f for f in self.running() if not f.done()]
+        if running:
+            cf.wait(running, timeout=seconds, return_when=cf.FIRST_COMPLETED)
+        else:
+            time.sleep(seconds)
+        self.pump()
+
+    def drain(self, limit=60):
+        """Finish the work in hand (tests, and the end of a run)."""
+        end = time.time() + limit
+        self.pump()
+        while self.busy() and time.time() < end:
+            self.idle(0.05)
 
     def name_hit(self, text):
         """True when one of the student's names is (nearly) in the text, robust to transcription spelling."""
         g = grams(text)
         return any(len(n) >= 3 and contained(grams(n), g) >= 0.55 for n in self.names)
-
-    def repeat_of(self, heard, changes, now):
-        """The past wake this one repeats (within repeat_window_s): what was heard now was (mostly) already heard then, and
-        no new chat or status lines. Hearing the student's name when that cue did not have it is never a repeat. The
-        decider is not asked again when it said no_action for that cue, or was asked twice already. Returns (cue, skip)."""
-        g = grams(heard)
-        named = self.name_hit(heard)
-        for cue in reversed(self.handled):
-            if now - cue['t'] > self.repeat_s:
-                continue
-            if named and not cue['named']:
-                continue
-            if contained(g, cue['grams']) >= self.repeat_sim and set(changes) <= cue['changes']:
-                return cue, cue['nothing'] or cue['asks'] >= 2
-        return None, False
-
-    def wake(self, S, tl, me, chat, p, by):
-        w = list(self.wins)   # windows start every ~4 s and last 8 s: take the newest and the one 8 s before it (no overlap)
-        clips = [x for x in ([w[-3]] if len(w) >= 3 else []) + w[-1:] if x.get('level', 1) >= self.min_level]
-        texts = list(self.pool.map(self.transcribe, clips))
-        heard = ' '.join(x for x in texts if x)
-        now = time.time()
-        heard_timed = fmt_heard_clips(clips, texts, now)
-        changes = [re.sub(r'^-\d+s:', '', l) for l in tl.split('\n') if re.match(r'^-\d+s:', l)]
-        cue, skip = self.repeat_of(heard, changes, now)
-        if skip:
-            self.skip('already_handled', p, by, heard=heard, same_as=time.strftime('%H:%M:%S', time.localtime(cue['t'])))
-            return None
-        if cue:
-            cue['asks'] += 1; cue['grams'] |= grams(heard); cue['changes'] |= set(changes); cue['named'] = cue['named'] or self.name_hit(heard)
-        else:
-            cue = {'t': now, 'grams': grams(heard), 'changes': set(changes), 'asks': 1, 'nothing': False, 'named': self.name_hit(heard)}
-            self.handled.append(cue)
-        self.n['wakes'] += 1
-        ctx = dict(S)
-        ctx['chat_last'] = [fmt_chat_item(e, now) for e in self.chat_seen[-8:]]
-        ctx['already_done_by_me'] = fmt_done_list(self.done, now, limit=6)
-        ctx.update(student_profile=self.cfg.get('profile'), my_name_in_room=me, names_i_may_be_called=self.names,
-                   heard_last_seconds=heard_timed,
-                   my_name_heard=cue['named'] and self.name_hit(heard), listener_score=round(p, 2),
-                   room_timeline=tl, time=time.strftime('%H:%M:%S', time.localtime(now)))
-        self.ev.emit('wake', 'WAKE %.2f (%s) | heard: %s' % (p, by, heard[-200:]), score=round(p, 2), by=by, heard=heard,
-                     name_heard=bool(ctx['my_name_heard']), timeline=tl)
-        calls = self.llm.decide(prompts.decider(self.cfg), ctx, self.tools())
-        meta = getattr(self.llm, 'last_decision', None) or {}
-        reasoning = (meta.get('reasoning') or '').strip()
-        content = (meta.get('content') or '').strip()
-        no_act_reason = next((a.get('reason') for n, a in calls if n == 'no_action' and isinstance(a, dict)), None)
-        why_reason = one_line(reasoning or content or no_act_reason or '', 220)
-        ctx_summary = {
-            'time': ctx.get('time'),
-            'score': ctx.get('listener_score'),
-            'by': by,
-            'name_heard': bool(ctx.get('my_name_heard')),
-            'heard': heard[-300:],
-            'chat_last': ctx.get('chat_last', [])[-5:],
-            'on_screen': (ctx.get('on_screen') or '')[:160],
-            'already_done': ctx.get('already_done_by_me', [])[-4:],
-        }
-        self.ev.emit('decision', 'DECIDED %s%s' % (calls, (' | ' + why_reason[:120]) if why_reason else ''),
-                     calls=[{'tool': n, 'args': a} for n, a in calls],
-                     reason=no_act_reason,
-                     reasoning=reasoning[:2000] if reasoning else None,
-                     model=meta.get('model'),
-                     role=meta.get('role'),
-                     ctx=ctx_summary)
-        cue['nothing'] = all(n == 'no_action' for n, _ in calls)
-        cue_parts = []
-        if heard:
-            cue_parts.append('heard: "%s"' % TL.short(heard, 100))
-        if changes:
-            cue_parts.append('room: %s' % TL.short('; '.join(c.strip() for c in changes[-2:]), 100))
-        cue_summary = '; '.join(cue_parts)
-        acted = False
-        for name, args in calls:
-            acted = self.execute(name, args if isinstance(args, dict) else {}, me, chat, heard, S.get('on_screen') or '',
-                                 cue=cue_summary, why=why_reason) or acted
-        return acted
 
     @staticmethod
     def outcome(r):
@@ -770,12 +1086,35 @@ class Agent:
             return 'failed', t or 'no result'
         return 'done', t
 
-    def execute(self, name, args, me, chat, heard, on_screen='', cue='', why=''):
+    def unsafe(self, text, since=None):
+        """Why this text must not be posted, or None. Guards against a model gone wrong, not a judgement of the moment."""
+        if len(text) > MAX_POST or text.startswith(('{', '[', '```')):
+            return 'it does not look like a chat answer'
+        p = self.cfg.get('profile')
+        if isinstance(p, dict):
+            facts = dict(p.get('facts') or {}, **({'student_id': p.get('student_id')} if p.get('student_id') else {}))
+            digits = re.sub(r'[\s\-]+', '', text.translate(DIGITS))
+            for k, v in facts.items():
+                v = re.sub(r'[\s\-]+', '', str(v or '').translate(DIGITS))
+                if len(v) >= 5 and v in digits and k not in (p.get('may_share') or []):
+                    return 'it contains your %s, which you did not allow me to share' % k.replace('_', ' ')
+            own = [re.sub(r'[\s\-]+', '', str(v or '').translate(DIGITS)) for k, v in facts.items() if k in (p.get('may_share') or [])]
+            if any(n not in own and not any(n in v for v in own) for n in re.findall(r'\d{7,}', digits)):
+                return 'it holds a long number that is not yours'
+        if since and any(m['mine'] and m['text'].strip() == text and (m.get('t') or 0) > since for m in self.chat_seen) \
+                and self.sent.get(text, 0) < since:
+            return 'typed'      # the student typed it meanwhile: nothing to add, nothing to tell
+        return None
+
+    def execute(self, name, args, me, chat, heard, on_screen='', cue='', why='', since=None):
+        if name == 'send_chat' and isinstance(args.get('text'), str):
+            args = dict(args, text=re.sub(r'\s+', ' ', args['text']).strip())
         wl = why_line(heard, why)
         now = time.time()
         hms = time.strftime('%H:%M:%S', time.localtime(now))
         def record_done(action_text):
             self.done.append({'t': now, 'time': hms, 'action': action_text, 'cue': cue or (TL.short(heard, 100) if heard else '')})
+            self.clog.add('me', 'ME %s%s' % (action_text, (' (because: %s)' % TL.short(why, 120)) if why else ''), t=now)
         if name == 'no_action':
             return False
         if name == 'notify_student':
@@ -788,6 +1127,10 @@ class Agent:
                 if on_screen and scr == on_screen and contained(g, g0) >= 0.5:
                     self.ev.emit('note', 'skipped notify (already told about this, still on screen)', quiet=True,
                                  text='skipped notify: already told the student at %s about what is still on screen' % time.strftime('%H:%M:%S', time.localtime(t0)))
+                    return True
+            for t0, scr, g0 in self.told:     # the same words again within two minutes, whatever is on screen
+                if now - t0 < 120 and contained(g, g0) >= 0.85 and contained(g0, g) >= 0.85:
+                    self.ev.emit('note', 'skipped notify (said the same a moment ago)', quiet=True, text='skipped notify: said the same %d s ago' % (now - t0))
                     return True
             self.told.append((time.time(), on_screen, g))
             full_body = body + ('\n' + wl if wl else '')
@@ -804,13 +1147,22 @@ class Agent:
             self.n['actions_failed'] += 1
             return False
         # Tiny anti-double-post guard only (two wakes racing on the exact same action within 15 s).
-        # Repeat handling across separate teacher requests belongs to the decider (using timestamps), not code.
+        # Repeat handling across separate teacher requests belongs to the deciding model (using timestamps), not code.
         key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)
         if now - self.last.get(key, 0) < 15:
             self.ev.emit('note', quiet=True, text='skipped double-post within 15s: ' + key); return True
         self.last[key] = now
         p = self.perm(name)
         if p == 'off':
+            return False
+        bad = self.unsafe(txt, since) if name == 'send_chat' else None
+        if bad == 'typed':
+            self.ev.emit('note', quiet=True, text='not posted: you typed %s yourself meanwhile' % txt)
+            return True
+        if bad:
+            self.ev.emit('error', 'ERROR did not post: ' + bad, where='decider', message='did not post %r: %s' % (mask(txt) if 'share' in bad else txt[:120], bad))
+            record_done('did not post a message: ' + bad)
+            self.send('Class needs you', 'I did not post a message the model wrote, because %s.' % bad + ('\n' + wl if wl else ''), 'you')
             return False
         if p != 'auto':
             body = ('I would %s.' % desc) + ('\n' + wl if wl else '')
@@ -841,7 +1193,12 @@ class Agent:
 
     def finish(self):
         ended_at = time.time()
-        self.tpool.shutdown(wait=True)
+        end = time.time() + 15       # let the last transcripts arrive, for the report
+        while self.asr_jobs and time.time() < end:
+            cf.wait(list(self.asr_jobs), timeout=1)
+            self.collect_speech()
+        for pool in (self.asr_pool, self.gate_pool, self.act_pool, self.llm.io):
+            pool.shutdown(wait=False, cancel_futures=True)
         if self.browser:
             try:
                 self.browser.stop()   # launch: closes the browser it started; attach: closes only the tab it opened
@@ -855,4 +1212,4 @@ class Agent:
         ended_by = self.ended_by or 'user'
         self.ev.emit('session_end', 'END (%s) %d checks, %d wakes, %d actions, cost $%.4f. Report: %s/report.md' % (ended_by, rep['checks'], rep['wakes'], rep['actions'], rep['cost_usd'], self.ev.dir),
                      ended_by=ended_by, joined=self.reached_room, ended=rep['ended'], notifications=self.n['notified'],
-                     **{k: rep[k] for k in ('minutes', 'checks', 'wakes', 'skips', 'actions', 'actions_noop', 'actions_failed', 'suggestions', 'cost_usd', 'cost_by_role_usd', 'model_calls')})
+                     **{k: rep[k] for k in ('minutes', 'checks', 'wakes', 'actions', 'actions_noop', 'actions_failed', 'suggestions', 'cost_usd', 'cost_by_role_usd', 'model_calls')})

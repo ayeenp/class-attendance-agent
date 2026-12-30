@@ -1,4 +1,4 @@
-"""Final report: numbers from the event log plus a short summary written by the decider model."""
+"""Final report: numbers from the event log plus a short summary written by the summary model."""
 import json, time, collections
 
 
@@ -31,8 +31,8 @@ def build(ev, llm, cfg, language, student=None, class_name=None, joined=True, en
         'joined': joined, 'ended_by': ended_by,
         'started': start.get('time'), 'ended': time.strftime('%H:%M:%S', time.localtime(ended_at)),
         'minutes': round((ended_at - start['t']) / 60, 1),
-        'checks': k['check'], 'wakes': k['wake'], 'wakes_no_action': nothing, 'skips': k['skip'],
-        'skips_by_reason': dict(collections.Counter(e.get('reason') for e in E if e['kind'] == 'skip')),
+        'checks': k['check'], 'gates': k['gate'], 'gates_yes': sum(1 for e in E if e['kind'] == 'gate' and e.get('check')),
+        'wakes': k['wake'], 'wakes_no_action': nothing,
         'actions': sum(1 for e in E if e['kind'] == 'action' and e.get('outcome', 'done') == 'done'),
         'actions_noop': sum(1 for e in E if e['kind'] == 'action' and e.get('outcome') == 'noop'),
         'actions_failed': sum(1 for e in E if e['kind'] == 'action' and e.get('outcome') == 'failed'),
@@ -57,16 +57,16 @@ def build(ev, llm, cfg, language, student=None, class_name=None, joined=True, en
         log = []
         for e in E:
             if e['kind'] == 'wake':
-                log.append('[%s] woke (%s, %.2f); heard: %s' % (e['time'], e.get('by'), e.get('score') or 0, (e.get('heard') or '')[-200:]))
+                log.append('[%s] looked (%s); heard: %s' % (e['time'], e.get('by'), (e.get('heard') or '')[-200:]))
             elif e['kind'] == 'decision' and all(x.get('tool') == 'no_action' for x in e.get('calls') or []):
                 log.append('[%s] decided nothing was needed: %s' % (e['time'], e.get('reason') or ''))
             elif e['kind'] in ('action', 'suggestion') or e in told:
                 log.append('[%s] %s: %s' % (e['time'], e['kind'], e.get('summary') or e.get('body') or ''))
         log = '\n'.join(log)[-6000:]
         try:
-            m = llm.chat('decider', [{'role': 'system', 'content': ('The student is %s. ' % who) + 'You write a short after-class report for a student who was away. Write it in %s. Plain words,' % ((cfg.get('log') or {}).get('report_language') or 'English') + ' short bullets, no filler. Start directly with the first section; use "## " headings, never "# ". Sections: "What was taught" (2-5 bullets), "Announcements" (deadlines, quizzes, homework, exam info with dates; write "None heard" if none), "When you were needed" (each time the student was called or asked, and what the agent did about it), "Follow up" (what the student should do now). Base everything only on the transcript and logs; the transcript is machine-made and may have errors, so do not invent details. Times: use only the [HH:MM:SS] times shown in the input, copied exactly, and never make one up. The agent acts AS the student: a chat message it posted is the student\'s answer (one act), never a separate act by the student. Only report actions listed in the Agent log as things the agent did during this session; ignore chat history from before joining. Whether the teacher recorded attendance is unknown unless the teacher says so.'},
+            m = llm.chat('summary', [{'role': 'system', 'content': ('The student is %s. ' % who) + 'You write a short after-class report for a student who was away. Write it in %s. Plain words,' % ((cfg.get('log') or {}).get('report_language') or 'English') + ' short bullets, no filler. Start directly with the first section; use "## " headings, never "# ". Sections: "What was taught" (2-5 bullets), "Announcements" (deadlines, quizzes, homework, exam info with dates; write "None heard" if none), "When you were needed" (each time the student was called or asked, and what the agent did about it), "Follow up" (what the student should do now). Base everything only on the transcript and logs; the transcript is machine-made and may have errors, so do not invent details. Times: use only the [HH:MM:SS] times shown in the input, copied exactly, and never make one up. The agent acts AS the student: a chat message it posted is the student\'s answer (one act), never a separate act by the student. Only report actions listed in the Agent log as things the agent did during this session; ignore chat history from before joining. Whether the teacher recorded attendance is unknown unless the teacher says so.'},
                                      {'role': 'user', 'content': 'Class language: %s\n\nTranscript:\n%s\n\nChat (other people; your own messages are listed under the agent log):\n%s\n\nAgent log (wakes, decisions, actions, with exact times):\n%s' % (language, tr or '(none)', chat or '(none)', log or '(nothing)')}],
-                         timeout=90, max_tokens=1500, reasoning={'effort': 'none'}, _role='summary')
+                         max_tokens=1500)
             import re
             summary = re.sub(r'^#\s', '## ', (m.get('content') or '').strip(), flags=re.M) or '(summary came back empty)'
         except Exception as e:
@@ -79,16 +79,8 @@ def build(ev, llm, cfg, language, student=None, class_name=None, joined=True, en
     if not joined:
         md += ['**The agent never got into the class** (%s). Nothing below was heard in the room.' % ended_by.replace('_', ' '), '']
     md += ['%s to %s (%s min, ended: %s). %s, %s (%d needed nothing), %s, %s, %s during class. Cost $%.4f.' % (
-              rep['started'], rep['ended'], rep['minutes'], ended_by.replace('_', ' '), plural(rep['checks'], 'check'), plural(rep['wakes'], 'wake'),
+              rep['started'], rep['ended'], rep['minutes'], ended_by.replace('_', ' '), plural(rep['checks'], 'listen cycle'), plural(rep['wakes'], 'decision'),
               nothing, plural(rep['actions'], 'action'), plural(rep['suggestions'], 'suggestion'), plural(rep['notifications'], 'notification'), rep['cost_usd']), '']
-    sk = rep['skips_by_reason']
-    if sk:
-        parts = []
-        if sk.get('already_handled'):
-            parts.append('%s on a cue already handled' % plural(sk['already_handled'], 'time'))
-        if sk.get('cooldown'):
-            parts.append('%s while it was waiting after a wake (cooldown)' % plural(sk['cooldown'], 'time'))
-        md += ['A check also fired %s; the decider was not asked then (events of kind "skip").' % ' and '.join(parts), '']
     if rep['actions_noop'] or rep['actions_failed']:
         md += ['Of the actions it tried, %s had nothing to do (already so) and %s failed (see below).' % (
             plural(rep['actions_noop'], 'action'), plural(rep['actions_failed'], 'action')), '']
@@ -99,7 +91,7 @@ def build(ev, llm, cfg, language, student=None, class_name=None, joined=True, en
         if nothing:
             rs = [d.get('reason') or '' for d in decisions if all(c.get('tool') == 'no_action' for c in d.get('calls') or [])]
             rs = [r if len(r) <= 110 else r[:109].rstrip() + '…' for r in dict.fromkeys(x for x in rs if x)][:2]
-            md += ['- %s: nothing needed%s' % (plural(nothing, 'wake'), (', e.g. "%s"' % '"; "'.join(rs)) if rs else '')]
+            md += ['- %s: nothing needed%s' % (plural(nothing, 'decision'), (', e.g. "%s"' % '"; "'.join(rs)) if rs else '')]
         md += ['']
     if llm.calls:
         md += ['## Cost', '', '| Role | Calls | USD |', '|---|---|---|'] + [

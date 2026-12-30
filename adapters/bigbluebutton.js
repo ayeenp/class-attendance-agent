@@ -92,27 +92,31 @@ window.__caAdapter = (() => {
     if (!n || n === head) return null;
     return txt(n.querySelector('span') || n).replace(/\s*\((offline|آفلاین)\)\s*$/i, '');
   }
+  // the time shown with a message (in its header, or on a follow-up line of the same sender)
+  const timeOf = item => txt(item.querySelector('time'));
   function chat(p) {
     // BigBlueButton marks no chat message as mine: one is mine when the sender is my own name and nobody else in the
     // room has that name; with a namesake in the room it is unknown (null) and the agent decides from what it typed
     p = p || people();
     const namesakes = p.participants.filter(x => !x.self && x.name === p.me).length;
     const mine = f => p.me && f === p.me ? (namesakes ? null : true) : false;
-    const out = []; let from = '';
+    const out = []; let from = '', time = '';
     const items = q('[data-test="chatMessageItem"]');
     if (items.length) {
       for (const it of items) {
         from = senderOf(it) || from;
+        time = timeOf(it) || time;   // a line without its own time takes the one above: never newer than it is
         const t = txt(it.querySelector('[data-test="messageContent"], [data-test="chatUserMessageText"]'));
-        if (t) out.push({ from, text: t, mine: mine(from) });
+        if (t) out.push({ from, text: t, mine: mine(from), time });
       }
     } else {
       for (const it of q('[data-test="msgListItem"]')) {
         from = senderOf(it) || from;
-        for (const m of q('[data-test="chatUserMessageText"]', it)) { const t = txt(m); if (t) out.push({ from, text: t, mine: mine(from) }); }
+        time = timeOf(it) || time;
+        for (const m of q('[data-test="chatUserMessageText"]', it)) { const t = txt(m); if (t) out.push({ from, text: t, mine: mine(from), time }); }
       }
     }
-    return out.slice(-15);
+    return out;
   }
   function poll() {
     const box = first('[data-test="pollingContainer"]'); if (!box) return null;
@@ -177,7 +181,10 @@ window.__caAdapter = (() => {
     name: 'bigbluebutton',
     state() {
       const p = people();
-      return { me: p.me, participants: p.participants, chat: chat(p), notes: notes() };
+      const all = chat(p);
+      return { me: p.me, participants: p.participants, chat: all.slice(-15), notes: notes(),
+        my_chat: all.filter(m => m.mine === true && m.time).slice(-3).map(m => ({ text: m.text, time: m.time })),
+        clock: new Date().toTimeString().slice(0, 8) };
     },
     actions: {
       send_chat: {

@@ -30,9 +30,11 @@ yourself. Never do anything visible in a class (post, raise a hand, react) witho
    read from the environment variable `CLASS_ATTENDANCE_API_KEY`, which must be set for `caa doctor` and `caa join`
    (the background session inherits it): add `export CLASS_ATTENDANCE_API_KEY=...` to their shell profile, or pass it
    in the environment of each command. Never write it into the repo or the config.
+   Then `caa asr install`: free speech-to-text on this machine (TinyASR; needs git, a C compiler and Rust once, about a minute; run it after step 3, it reads the language from the config). Without it
+   the deciding model is sent the sound every few seconds instead, and the student is told. Languages: Persian, English, Arabic, Turkish, French, German.
 5. **Check:** `caa --json doctor --send-test --url "<class link>"` until `"ok": true`. Each failed check has a `fix`. It
    checks the identity (every name asked), the key with one cheap call (an endpoint it cannot reach, or a proxy problem,
-   fails with a network fix), tests the models (the listener accepts audio, the decider calls tools), the
+   fails with a network fix), tests each model and its fallback (speech to text, the deciding model, the gate if it is on), the
    browser it will use, that the link answers and which adapter handles it, and sends one test notification (ask the
    user whether it arrived).
 6. **Platform.** `caa adapter list`. Skyroom, Adobe Connect and BigBlueButton are built in: the class link is all they need. They enter

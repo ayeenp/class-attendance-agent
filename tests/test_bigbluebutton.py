@@ -99,16 +99,16 @@ def v30(b, base):
     check('six participants, names without (شما)', len(ppl) == 6 and NAME in ppl, list(ppl))
     check('moderator + presenter', {'moderator', 'presenter'} <= set(ppl.get('دکتر محمدی', [])), ppl.get('دکتر محمدی'))
     check('guest label', 'guest' in ppl.get(NAME, []), ppl.get(NAME))
-    check('chat oldest first, grouped sender carried', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم', 'mine': False},
-                                                                         {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید', 'mine': False}], st['chat'])
+    check('chat oldest first, grouped sender carried', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم', 'mine': False, 'time': '12:00'},
+                                                                         {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید', 'mine': False, 'time': '12:00'}], st['chat'])
     time.sleep(13)
     d = tick(); levels = [c['level'] for c in d['c']]
     check('audio captured from <audio id="remote-media">', d['sources'] >= 1 and max(levels or [0]) > 0.01, (d['sources'], levels))
     check('chat wave seen', [m['text'] for m in d['state']['chat']].count('حاضر') == 3, d['state']['chat'])
     check('send_chat with empty text fails', act('send_chat', {'text': ' '}) == {'ok': False, 'error': 'empty text'})
-    check('send_chat posted as me', type_out(page, act('send_chat', {'text': 'حاضر'})) and tick()['state']['chat'][-1] == {'from': NAME, 'text': 'حاضر', 'mine': True}, tick()['state']['chat'][-2:])
+    check('send_chat posted as me', type_out(page, act('send_chat', {'text': 'حاضر'})) and tick()['state']['chat'][-1] == {'from': NAME, 'text': 'حاضر', 'mine': True, 'time': '12:00'}, tick()['state']['chat'][-2:])
     type_out(page, act('send_chat', {'text': 'سلام استاد'}))
-    check('second message from me keeps my name (no header)', tick()['state']['chat'][-1] == {'from': NAME, 'text': 'سلام استاد', 'mine': True}, tick()['state']['chat'][-1:])
+    check('second message from me keeps my name (no header)', tick()['state']['chat'][-1] == {'from': NAME, 'text': 'سلام استاد', 'mine': True, 'time': '12:00'}, tick()['state']['chat'][-1:])
     me = lambda: {p['name']: p['status'] for p in tick()['state']['participants']}[NAME]
     check('set_hand up', act('set_hand', {'up': True}) == 'clicked'); time.sleep(0.3)
     check('my hand is up (raised-hands list)', 'hand raised' in me(), me())
@@ -163,8 +163,8 @@ def v27(b, base):
     ppl = {p['name']: p['status'] for p in st['participants']}
     check('names from the row span, "(شما)" removed', NAME in ppl and len(ppl) == 6, list(ppl))
     check('"مدیر" label -> moderator', 'moderator' in ppl.get('دکتر محمدی', []), ppl.get('دکتر محمدی'))
-    check('2.7 chat grouped by sender', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم', 'mine': False},
-                                                          {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید', 'mine': False}], st['chat'])
+    check('2.7 chat grouped by sender', st['chat'][:2] == [{'from': 'دکتر محمدی', 'text': 'سلام، چند دقیقه دیگر شروع می‌کنیم', 'mine': False, 'time': '12:00'},
+                                                          {'from': 'دکتر محمدی', 'text': 'لطفاً صدا را با «تنها شنونده» وصل کنید', 'mine': False, 'time': '12:00'}], st['chat'])
     me = lambda: {p['name']: p['status'] for p in tick()['state']['participants']}[NAME]
     check('set_hand up through the reactions menu', act('set_hand', {'up': True}) == 'clicked'); time.sleep(0.3)
     check('✋ in my avatar', 'hand raised' in me(), me())

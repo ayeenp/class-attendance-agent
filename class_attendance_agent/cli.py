@@ -15,7 +15,7 @@ ROOT = os.path.abspath(os.path.join(PKG, '..'))
 EXAMPLE = os.path.join(ROOT, 'config.example.yaml')
 LEVELS = ('auto', 'tell', 'off')
 BROWSERS = ('launch', 'attach', 'auto')
-ROLES = ('listener', 'transcriber', 'room', 'decider')
+OLD_ROLES = ('listener', 'transcriber', 'room', 'decider', 'decider_fallback')     # the models of 0.4, no longer used
 
 
 # ---------------------------------------------------------------- output helpers
@@ -112,10 +112,6 @@ def problems(cfg):
     for k in (cfg.get('permissions') or {}):
         if k not in known:
             out_.append(('permission %r names no action any adapter has (known: %s)' % (k, ', '.join(sorted(known))), 'caa allow %s --remove' % k))
-    models = (cfg.get('llm') or {}).get('models') or {}
-    miss = [r for r in ROLES if r not in models]
-    if miss:
-        out_.append(('llm.models is missing %s' % ', '.join(miss), 'copy the llm block from config.example.yaml'))
     a = c.get('adapter') or 'auto'
     if a != 'auto' and not platforms.find(a):
         out_.append(('class.adapter %r not found (installed: %s)' % (a, ', '.join(p['name'] for p in platforms.available())),
@@ -175,6 +171,10 @@ def cmd_setup(args):
         cfg = {'profile': {}, 'class': {'adapter': 'auto', 'browser': 'launch'}, 'permissions': {'default': 'tell'}, 'rules': '',
                'llm': ex['llm'], 'notify': {'urls': [], 'report': True}, 'agent': ex.get('agent', {}), 'log': ex.get('log', {})}
     else:
+        llm_ = cfg.get('llm') or {}
+        if any(k in (llm_.get('models') or {}) for k in OLD_ROLES):   # a 0.4 config: its model roles are gone
+            llm_['models'] = {k: v for k, v in llm_['models'].items() if k not in OLD_ROLES}
+            llm_.pop('audio_format', None)
         cfg['log'] = {k: v for k, v in cfg.get('log', {}).items()}
         if os.path.isabs(cfg['log'].get('dir', '')) and cfg['log']['dir'] == os.path.join(os.path.dirname(path), 'logs'):
             cfg['log']['dir'] = 'logs'
@@ -318,6 +318,59 @@ def _platform_for(c, url, offline=False):
     return None, platforms.format_no_adapter(trace)
 
 
+def _model_checks(cfg, llm, add):
+    """Each job's model and its fallback, called once the way a class calls them."""
+    from .llm import LLM, parse_gate, parse_act, net_problem, ROLES
+    from . import prompts
+    models = llm.get('models') or {}
+    old = [k for k in OLD_ROLES if k in models]
+    if old:
+        add('old_models', True, 'llm.models.%s are not used since 1.0.0 (caa setup removes them)' % ', '.join(old))
+    L = LLM(llm, lambda m: None)
+    wav = _silence_wav()
+    send = {'name': 'send_chat', 'description': 'Type in the class chat.', 'params': {'text': {'type': 'string'}}, 'required': ['text']}
+    ag = cfg.get('agent') or {}
+    for role in ROLES:
+        if role == 'gate' and not ag.get('gate'):
+            continue
+        for slot in (role, role + '_fallback'):
+            if slot != role and not L.spec(slot).get('model') or slot in models and not models[slot]:
+                continue
+            try:
+                s = L.spec(slot)
+                if role == 'asr':
+                    one = LLM(dict(llm, models={'asr': dict(s), 'asr_fallback': False}), lambda m: None)
+                    import array
+                    one.transcribe(wav, 'wav', (cfg.get('class') or {}).get('language', ''), pcm=array.array('h', bytes(32000)))
+                    L.cost += one.cost
+                    detail = 'writes down speech' + (' on this machine, free' if s.get('api') == 'local' else '')
+                elif role == 'gate':
+                    m = L.chat(slot, [{'role': 'system', 'content': prompts.gate(cfg)},
+                                      {'role': 'user', 'content': 'CLASS LOG:\nheard: everyone type present in the chat'}], max_tokens=40)
+                    detail = 'answered %s' % parse_gate(m.get('content'))
+                else:
+                    hears = s.get('audio') is not False      # it listens by itself when speech-to-text is down
+                    m = L.chat(slot, [{'role': 'system', 'content': prompts.actor(cfg, [send], {'send_chat': 'auto'}, sound=hears)},
+                                      {'role': 'user', 'content': [
+                                          {'type': 'text', 'text': 'CLASS LOG:\nheard: everyone type present in the chat'}] + (
+                                          [{'type': 'input_audio', 'input_audio': {'data': wav, 'format': 'wav'}}] if hears else []) + [
+                                          {'type': 'text', 'text': 'NOW. You are asked because: the latest speech may need a response.'}]}],
+                               max_tokens=1200)
+                    detail = ('hears audio and decides' if hears else 'decides') + ' (%d action(s) in the test)' % len(parse_act(m.get('content'))['acts'])
+                add('model_' + slot, True, '%s %s' % (s['model'], detail))
+            except Exception as e:
+                if L.spec(slot).get('api') == 'local':
+                    add('model_' + slot, False, str(e)[:200], 'caa asr install')
+                    continue
+                add('model_' + slot, False, '%s: %s' % (L.spec(slot)['model'], str(e)[:200]), net_problem(e) or
+                    'check llm.models.%s: %s' % (slot, {'asr': 'a speech-to-text model on your endpoint (or api: chat with an audio model)',
+                                                       'gate': 'a cheap text model', 'actor': 'a model that accepts input_audio'}[role]))
+    add('test_cost', True, '$%.5f' % L.cost)
+    from .hearing import find_ffmpeg
+    add('ffmpeg', bool(find_ffmpeg()), 'found' if find_ffmpeg() else 'not found: speech cannot be cut at pauses, so it costs more '
+        'and the deciding model hears less', 'pip install imageio-ffmpeg in caa\'s environment, or install ffmpeg')
+
+
 def cmd_doctor(args):
     checks = []
     def add(name, ok, detail='', fix=None, **kw):
@@ -368,33 +421,7 @@ def cmd_doctor(args):
     if has_key and not args.offline and not key_ok and not reach:
         add('models', False, 'not tested: the model endpoint cannot be reached from here', net_fix)
     elif key_ok and has_key and not args.offline:
-        from .llm import LLM
-        from . import prompts
-        L = LLM(llm, lambda m: None)
-        try:
-            s = L.chat('room', [{'role': 'user', 'content': prompts.room(cfg, 'participants 20\n-3s: chat +4 [4× "present" (Ali, Sara, Reza, Nima)]')}], timeout=20, max_tokens=8)
-            add('model_room', True, '%s answered %r' % (L._spec('room')[0], (s.get('content') or '').strip()[:20]))
-        except Exception as e:
-            add('model_room', False, str(e)[:200], net_problem(e) or 'check llm.models.room (a cheap text model on your endpoint)')
-        try:
-            L.chat('listener', [{'role': 'user', 'content': [{'type': 'text', 'text': 'Answer with one number 0-1: is anyone speaking?'},
-                                                             {'type': 'input_audio', 'input_audio': {'data': _silence_wav(), 'format': 'wav'}}]}], timeout=25, max_tokens=8)
-            add('model_listener_audio', True, '%s accepts audio' % L._spec('listener')[0])
-        except Exception as e:
-            add('model_listener_audio', False, str(e)[:200], net_problem(e) or 'llm.models.listener must accept input_audio (default xiaomi/mimo-v2.6-flash on OpenRouter)')
-        if L._spec('transcriber')[0] != L._spec('listener')[0]:
-            try:
-                L.chat('transcriber', [{'role': 'user', 'content': [{'type': 'text', 'text': 'Transcribe this audio. Output only the transcript.'},
-                                                                    {'type': 'input_audio', 'input_audio': {'data': _silence_wav(), 'format': 'wav'}}]}], timeout=25, max_tokens=32)
-                add('model_transcriber_audio', True, '%s accepts audio' % L._spec('transcriber')[0])
-            except Exception as e:
-                add('model_transcriber_audio', False, str(e)[:200], net_problem(e) or 'llm.models.transcriber must accept input_audio (default google/gemini-3.8-flash on OpenRouter)')
-        try:
-            calls = L.decide('Call the tool.', {'q': 'teacher: everyone type present'}, [{'name': 'send_chat', 'description': 'Type in chat.', 'params': {'text': {'type': 'string'}}, 'required': ['text']}], raise_errors=True)
-            add('model_decider_tools', calls and calls[0][0] == 'send_chat', 'decider called %s' % [x[0] for x in calls], 'llm.models.decider must support tool calling')
-        except Exception as e:
-            add('model_decider_tools', False, str(e)[:200], net_problem(e) or 'check llm.models.decider (must support tool calling) and decider_fallback')
-        add('test_cost', True, '$%.5f' % L.cost)
+        _model_checks(cfg, llm, add)
     elif has_key and not args.offline:
         add('models', False, 'skipped: the key was refused', 'fix the key first')
     try:
@@ -563,8 +590,7 @@ def _summary(s):
                     'me_by': mes[-1].get('by') if mes else None, 'name_ok': None if not me else shown_state != 'name_mismatch',
                     'namesakes': sorted({e.get('name') for e in idn if e.get('change') == 'same_name'}),
                     'detail': next((e.get('detail') or e.get('error') for e in reversed(joins) if e.get('detail') or e.get('error')), None)},
-         'checks': k.get('check', 0), 'wakes': k.get('wake', 0), 'skips': k.get('skip', 0),
-         'skips_by_reason': {r_: sum(1 for e in ev if e['kind'] == 'skip' and e.get('reason') == r_) for r_ in ('cooldown', 'already_handled')},
+         'checks': k.get('check', 0), 'wakes': k.get('wake', 0),
          'actions': sum(1 for e in ev if e['kind'] == 'action' and e.get('outcome', 'done') == 'done'),
          'actions_noop': sum(1 for e in ev if e['kind'] == 'action' and e.get('outcome') == 'noop'),
          'actions_failed': sum(1 for e in ev if e['kind'] == 'action' and e.get('outcome') == 'failed'),
@@ -713,7 +739,7 @@ def cmd_events(args):
     def keep(e):
         if kinds:
             return e['kind'] in kinds
-        return e['kind'] != 'check' or args.checks
+        return e['kind'] not in ('check', 'gate') or args.checks
     def emit(batch):
         nonlocal after, ended
         for e in batch:
@@ -801,8 +827,9 @@ ADAPTER_TEMPLATE = r"""// %(name)s adapter. Contract: adapters/INTERFACE.md (in 
   state() {
     // READ ONLY. Never click here. Return empty lists while the page loads.
     const participants = [];   // [{ name: 'Sara K', status: ['hand raised'] }]  (names without a "(You)" suffix)
-    const chat = [];           // [{ from: 'Sara K', text: 'present' }], oldest first
-    return { me: null /* your own name as shown, if the page marks it */, participants, chat, notes: '' };
+    const chat = [];           // [{ from: 'Sara K', text: 'present', time: '13:38' }], oldest first; time if shown
+    return { me: null /* your own name as shown, if the page marks it */, participants, chat, notes: '',
+             clock: new Date().toTimeString().slice(0, 8) };   // to read chat times against
   },
   actions: {
     send_chat: {
@@ -852,6 +879,20 @@ def cmd_adapter(args):
             'Created %s%s\nFill it in (adapters/INTERFACE.md), then: caa adapter test --url <class link>' % (p, ' (replaces the built-in %s)' % name if builtin else ''))
     elif args.sub == 'test':
         return cmd_check(args)
+
+
+def cmd_asr(args):
+    """Free speech-to-text on this machine: put TinyASR in place for the class language."""
+    from . import localasr
+    from .llm import LANGUAGES
+    lang = args.language or (load(config_path(args)).get('class') or {}).get('language', '')
+    try:
+        out = localasr.install(LANGUAGES.get(str(lang).strip().lower()), say=lambda m: print(m, file=sys.stderr, flush=True))
+    except Exception as e:
+        print('failed: %s' % str(e)[:300])
+        return 1
+    print(out)
+    return 0
 
 
 def cmd_check(args):
@@ -1125,6 +1166,8 @@ def parser():
                        'visible in the participant list), to see the in-room state and how your name appears')
         x.add_argument('--join-timeout', type=float, default=120, help='with --join: seconds to wait to get in (default 120)')
     x = asp.add_parser('test', help='check an adapter on the class tab (never clicks or acts; --join enters the room first)'); common(x); test_args(x)
+    a = sp.add_parser('asr', help='free speech-to-text on this machine: caa asr install'); common(a)
+    a.add_argument('what', choices=['install']); a.add_argument('--language', help='class language (default: from the config)')
     s = sp.add_parser('check', help='same as adapter test'); common(s); test_args(s)
     s = sp.add_parser('view', help='timeline page for people (with --json or --background: starts it in the background)'); common(s)
     s.add_argument('--port', type=int, default=8787, help='first port to try (default 8787; the next free one is used)')
@@ -1138,7 +1181,7 @@ def parser():
 
 
 CMDS = {'setup': cmd_setup, 'doctor': cmd_doctor, 'join': cmd_join, 'status': cmd_status, 'stop': cmd_stop, 'events': cmd_events,
-        'report': cmd_report, 'allow': cmd_allow, 'adapter': cmd_adapter, 'check': cmd_check, 'view': cmd_view, 'run': cmd_run, 'test-llm': cmd_test_llm}
+        'report': cmd_report, 'allow': cmd_allow, 'adapter': cmd_adapter, 'asr': cmd_asr, 'check': cmd_check, 'view': cmd_view, 'run': cmd_run, 'test-llm': cmd_test_llm}
 
 
 def main(argv=None):

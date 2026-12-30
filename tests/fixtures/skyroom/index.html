@@ -40,6 +40,8 @@ document.getElementById('nickname').value = LS.getItem('nickname') || '';
 if (!LS.getItem(key('first'))) LS.setItem(key('first'), Date.now());
 const opensAt = +LS.getItem(key('first')) + (['drop', 'rejoin_hist', 'noname', 'rename'].includes(room) ? 0 : 3000);
 const MY_ID = 89185;
+// Skyroom's own formatter for a Persian UI: the browser's locale and timezone
+const hhmm = ago => new Date(Date.now() - ago * 60000).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
 let users = [];
 
 function show(id) {
@@ -75,14 +77,15 @@ function drawUsers() {
     box.appendChild(r);
   }
 }
-function post(u, text) {   // chat.Message.render(): div.chat-msg.(my|user)-chat-msg[data-userid] > div > span.username; div.text > span.message-time
+function post(u, text, ago) {   // ago: minutes before now that it was sent   // chat.Message.render(): div.chat-msg.(my|user)-chat-msg[data-userid] > div > span.username; div.text > span.message-time
   const m = document.createElement('div');
   m.className = 'chat-msg ' + (u.mine ? 'my-chat-msg delivered' : 'user-chat-msg') + ' rtl-text';
   m.setAttribute('data-userId', u.id); m.id = 'message-' + Date.now() + Math.random();
   m.innerHTML = '<div><span class="username"></span></div><div class="text dont-break-out  rtl"></div>';
   m.querySelector('.username').textContent = u.n;
   const t = m.querySelector('.text'); t.textContent = text;
-  const tm = document.createElement('span'); tm.className = 'message-time'; tm.textContent = '12:00'; t.appendChild(tm);
+  const tm = document.createElement('span'); tm.className = 'message-time'; tm.style.visibility = 'hidden';   // hidden, as in Skyroom
+  tm.textContent = hhmm(ago || 0); t.appendChild(tm);
   document.querySelector('.message-box').appendChild(m);
   __fake.chat.push((u.mine ? 'me:' : u.n + ':') + text);
 }
@@ -111,6 +114,11 @@ function enter(nick, unnamed) {
   show('page_room');
   post(users[0], 'سلام بچه‌ها');
   if (room === 'samename') post(users[2], 'سلام استاد');
+  if (room === 'rollcall' || room === 'oldwave' || room === 'answered') {   // entering during (or long after) a roll call
+    const me = users.find(u => u.mine), ago = room === 'oldwave' ? 30 : 1;
+    if (room === 'answered') post(me, '401100009', ago);
+    for (let i = 0; i < 20; i++) post(users[1], String(401100100 + i), ago);
+  }
   if (room === 'rejoin_hist') {
     // Replayed chat history from an earlier session, including the student's own prior message
     post(users[1], '۱');

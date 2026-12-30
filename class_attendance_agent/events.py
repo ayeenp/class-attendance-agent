@@ -7,7 +7,7 @@ Readable by the viewer (python -m class_attendance_agent view) and by any agent 
 import os, re, json, time, threading
 
 # every event kind (docs/LOGS.md has the fields of each)
-KINDS = ('session_start', 'join', 'speech', 'chat', 'status', 'presence', 'screen', 'check', 'wake', 'skip', 'decision',
+KINDS = ('session_start', 'join', 'speech', 'chat', 'status', 'presence', 'screen', 'check', 'gate', 'wake', 'skip', 'decision',
          'action', 'suggestion', 'notify', 'identity', 'note', 'error', 'session_end')
 
 

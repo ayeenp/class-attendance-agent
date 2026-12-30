@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.0.0 (2026-12-30)
+
+Speech is written down on your own machine, and one text model reads the class and decides. About 3¢ to 5¢ per 1.5-hour
+class instead of 33¢ to 41¢, answers in about a second, and fewer mistakes on the same recordings. In normal use no
+sound leaves the machine.
+
+- **TinyASR** (free, offline, `caa asr install`) writes down the whole class. On 20 minutes of recorded Persian class it
+  differed from an independent transcript in 17% of the words; the best cheap cloud model we had used differed in 35%.
+- **One class log:** speech, chat, hands, statuses, the screen and what caa did, with times, only ever added to at the end,
+  so the provider's cache keeps nearly all of it cheap.
+- **One model:** Muse Ember 1.1 reads that log after every sentence and every change in the room. There is no separate
+  listener, room check or transcriber any more, and no cooldown: a roll call right after a goodbye is not missed.
+  Backup: DeepSeek v4.1 Flash. Without TinyASR the deciding model is sent the sound every few seconds, and you are told.
+- **Stray numbers are not a roll call:** the student number goes out when the teacher asks, or when at least three
+  different classmates are posting theirs.
+- **A call for one volunteer** ("at least one of you") is never answered for you, also not by raising a hand.
+- **Walking in on a roll call:** chat send times are read (Skyroom, BigBlueButton), so one from the last minutes before a join
+  or rejoin is still answered (`agent.join_recent_s`), and an older one is over. When it cannot tell whether it was
+  attendance it notifies you instead.
+- **When something breaks:** every model has a deadline and a retry. A late answer is checked again before it is posted. If no
+  model can decide, or caa can no longer hear, it tells you, keeps trying, and catches up on the last 2 minutes.
+- **Before posting:** a private fact you did not allow, a long number that is not yours, or a run-on text is never posted.
+- **Optional:** `agent.gate: true` (a cheaper model first says which sentences need a look: about half the cost, one more
+  model) and `agent.decide_audio_s: 20` (the deciding model also hears the last seconds; slower).
+- **Updating from 0.4:** run `caa setup` once (it removes the old model roles) and `caa asr install`. `llm.models` now has
+  `asr`, `actor`, `actor_fallback` and `summary`, plus `gate` if you turn it on. Adapters may give each chat message a
+  `time`, and `clock` and `my_chat` in `state()` (`adapters/INTERFACE.md`).
+
 ## 0.4.1 (2026-12-22)
 
 Fixes from the live Kargah Electrical Skyroom trial:

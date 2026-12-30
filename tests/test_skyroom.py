@@ -6,7 +6,7 @@ that drops out of the room ("Reload the page") enters again by itself; Skyroom's
 the version has no nickname field; a guest shown under an old name renames through its own row; and with someone else
 in the room under the student's own name, the agent finds itself by Skyroom's own markers (my-user, my-chat-msg),
 never by name, and warns about the namesake."""
-import functools, http.server, json, os, sys, tempfile, threading, time
+import functools, http.server, json, os, re, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from playwright.sync_api import sync_playwright
@@ -109,6 +109,8 @@ def main():
         res = json.loads(page.evaluate(RUN, ['send_chat', {'text': 'بله'}, {'me': NAME}]))
         page.keyboard.insert_text(res['keyboard']['text']); page.keyboard.press('Enter'); time.sleep(0.4)
         last = tick()['chat'][-1]
+        sent = last.pop('time', '')
+        check('samename: my own message has the time Skyroom shows', re.fullmatch(r'[۰-۹]{2}:[۰-۹]{2}', sent), sent)
         check('samename: my own message is mine (my-chat-msg), text without the time', last == {'from': NAME, 'text': 'بله', 'mine': True, 'uid': '89185'}, last)
         check('samename: my user id from my own message', tick()['my_id'] == '89185', tick().get('my_id'))
         ctx.close()
@@ -121,9 +123,9 @@ def main():
            'permissions': {'default': 'tell'}, 'llm': {'models': {}}, 'notify': {'urls': []},
            'log': {'dir': tempfile.mkdtemp(prefix='caa-skyroom-'), 'transcript': 'off', 'summary': False}}
     a = Agent(cfg)
-    a.llm.listen = a.llm.room = lambda *x, **k: 0.0
     a.llm.transcribe = lambda *x, **k: ''
-    a.llm.chat = lambda *x, **k: {'content': ''}
+    a.llm.gate = lambda *x, **k: False
+    a.llm.act = lambda *x, **k: {'acts': []}
     a.end = time.time() + 35
     a.run()
     ev = read(a.ev.dir)
@@ -143,9 +145,9 @@ def main():
                        'display_name': NAME, 'student_id': '', 'called_by': ['خانم کریمی']}
     cfg2['log']['dir'] = tempfile.mkdtemp(prefix='caa-skyroom-')
     a = Agent(cfg2)
-    a.llm.listen = a.llm.room = lambda *x, **k: 0.0
     a.llm.transcribe = lambda *x, **k: ''
-    a.llm.chat = lambda *x, **k: {'content': ''}
+    a.llm.gate = lambda *x, **k: False
+    a.llm.act = lambda *x, **k: {'acts': []}
     a.end = time.time() + 25
     a.run()
     ev = read(a.ev.dir)
@@ -165,9 +167,9 @@ def main():
     cfg3 = json.loads(json.dumps(cfg)); cfg3['class']['url'] = base + 'rejoin_hist/'
     cfg3['log']['dir'] = tempfile.mkdtemp(prefix='caa-skyroom-')
     a = Agent(cfg3)
-    a.llm.listen = a.llm.room = lambda *x, **k: 0.0
     a.llm.transcribe = lambda *x, **k: ''
-    a.llm.chat = lambda *x, **k: {'content': ''}
+    a.llm.gate = lambda *x, **k: False
+    a.llm.act = lambda *x, **k: {'acts': []}
     a.end = time.time() + 40
     a.run()
     ev = read(a.ev.dir)
